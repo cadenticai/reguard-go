@@ -1,22 +1,28 @@
 package reguard
 
 // Conformance with the Node SDK: vectors.json holds what the Node implementation answers for a fixed
-// set of inputs (generated from the Node SDK). Every section must match.
+// set of inputs (generated from the Node SDK by scripts/sdk-vectors.ts, never edited by hand). Every
+// section must match, and TestConformanceCoversEverySection fails when a section appears that no
+// test here reads. The vectors name options by their Node paths; options.json maps them to Go.
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"reguard.site/reguard/internal/sign"
 )
 
 type vectorFile struct {
@@ -129,6 +135,80 @@ type vectorFile struct {
 			Out     string `json:"out"`
 		} `json:"visitorHash"`
 	} `json:"hmac"`
+
+	NormalizeIP []struct {
+		Token string  `json:"token"`
+		Out   *string `json:"out"`
+	} `json:"normalizeIp"`
+	ClientAddress []struct {
+		Why       string            `json:"why"`
+		Peer      string            `json:"peer"`
+		Headers   map[string]string `json:"headers"`
+		Framework *string           `json:"framework"`
+		Mode      any               `json:"mode"`
+		Platform  *string           `json:"platform"`
+		Out       struct {
+			Address  string `json:"address"`
+			Internal bool   `json:"internal"`
+			Via      string `json:"via"`
+		} `json:"out"`
+	} `json:"clientAddress"`
+	CanonicalPath []struct {
+		Target string `json:"target"`
+		Out    struct {
+			Raw     string `json:"raw"`
+			Decoded string `json:"decoded"`
+		} `json:"out"`
+	} `json:"canonicalPath"`
+	PathRules []struct {
+		Patterns []string `json:"patterns"`
+		Target   string   `json:"target"`
+		Either   bool     `json:"either"`
+		Both     bool     `json:"both"`
+	} `json:"pathRules"`
+	ConfigErrors []struct {
+		Options map[string]any `json:"options"`
+		Error   *struct {
+			Option string `json:"option"`
+			Code   string `json:"code"`
+		} `json:"error"`
+	} `json:"configErrors"`
+	ConfigValid []struct {
+		Options map[string]any `json:"options"`
+		Out     map[string]any `json:"out"`
+	} `json:"configValid"`
+	Flagged []struct {
+		Claims   []Claim `json:"claims"`
+		Labels   any     `json:"labels"`
+		MinStage string  `json:"minStage"`
+		Out      bool    `json:"out"`
+	} `json:"flagged"`
+	Answers []struct {
+		Reason string `json:"reason"`
+		HTML   bool   `json:"html"`
+		Out    struct {
+			ContentType string `json:"contentType"`
+			Body        string `json:"body"`
+		} `json:"out"`
+	} `json:"answers"`
+	CSPNonce []struct {
+		CSP string  `json:"csp"`
+		Out *string `json:"out"`
+	} `json:"cspNonce"`
+	RenderScriptTag []struct {
+		Collect      map[string]any `json:"collect"`
+		Fresh        int            `json:"fresh"`
+		CookieDomain string         `json:"cookieDomain"`
+		Nonce        string         `json:"nonce"`
+		Out          string         `json:"out"`
+	} `json:"renderScriptTag"`
+	TestCookie []struct {
+		Sid      string  `json:"sid"`
+		Claims   []Claim `json:"claims"`
+		IssuedAt int64   `json:"issuedAt"`
+		Out      string  `json:"out"`
+	} `json:"testCookie"`
+
 	Middleware struct {
 		ScriptTags []struct {
 			Options map[string]any `json:"options"`
@@ -165,6 +245,7 @@ type vectorFile struct {
 			Hashed   summaryVector    `json:"hashed"`
 			Off      summaryVector    `json:"off"`
 		} `json:"summaries"`
+		Scenarios []scenarioVector `json:"scenarios"`
 	} `json:"middleware"`
 }
 
@@ -200,8 +281,47 @@ type summaryVector struct {
 	} `json:"batch"`
 }
 
+type scenarioVector struct {
+	Why     string         `json:"why"`
+	Options map[string]any `json:"options"`
+	Peer    string         `json:"peer"`
+	Steps   []struct {
+		Method  string            `json:"method"`
+		Path    string            `json:"path"`
+		Headers map[string]string `json:"headers"`
+		App     struct {
+			Status      int    `json:"status"`
+			ContentType string `json:"contentType"`
+			Body        string `json:"body"`
+		} `json:"app"`
+	} `json:"steps"`
+	Expect []scenarioResult `json:"expect"`
+}
+
+type scenarioResult struct {
+	Status     int     `json:"status"`
+	AppRan     bool    `json:"appRan"`
+	RetryAfter *string `json:"retryAfter"`
+	Code       *string `json:"code"`
+	Decision   *struct {
+		Reason string `json:"reason"`
+		DryRun bool   `json:"dryRun"`
+	} `json:"decision"`
+}
+
+// conformanceFile reads a file of the shared conformance suite. A standalone copy of this module
+// carries it in testdata/; the monorepo keeps the source of truth beside the other SDKs.
+func conformanceFile(name string) ([]byte, error) {
+	raw, err := os.ReadFile("testdata/" + name)
+	if errors.Is(err, fs.ErrNotExist) {
+		raw, err = os.ReadFile("../conformance/" + name)
+	}
+	return raw, err
+}
+
 var (
 	vectorsOnce sync.Once
+	vectorsRaw  []byte
 	vectorsData *vectorFile
 	vectorsErr  error
 )
@@ -209,23 +329,59 @@ var (
 func loadVectors(t *testing.T) *vectorFile {
 	t.Helper()
 	vectorsOnce.Do(func() {
-		// A standalone copy of this module carries the vectors in testdata/; the monorepo keeps
-		// the source of truth beside the other SDKs.
-		raw, err := os.ReadFile("testdata/vectors.json")
-		if errors.Is(err, fs.ErrNotExist) {
-			raw, err = os.ReadFile("../conformance/vectors.json")
-		}
-		if err != nil {
-			vectorsErr = err
+		vectorsRaw, vectorsErr = conformanceFile("vectors.json")
+		if vectorsErr != nil {
 			return
 		}
 		vectorsData = &vectorFile{}
-		vectorsErr = json.Unmarshal(raw, vectorsData)
+		vectorsErr = json.Unmarshal(vectorsRaw, vectorsData)
 	})
 	if vectorsErr != nil {
 		t.Fatalf("vectors: %v (they are generated from the Node SDK)", vectorsErr)
 	}
 	return vectorsData
+}
+
+// optionTable is options.json: each option's Node path and its Go path.
+type optionTable struct {
+	ErrorCodes []string `json:"errorCodes"`
+	Options    []struct {
+		Node string `json:"node"`
+		Go   string `json:"go"`
+	} `json:"options"`
+}
+
+var (
+	optionsOnce sync.Once
+	optionsData *optionTable
+	optionsErr  error
+)
+
+func loadOptionTable(t *testing.T) *optionTable {
+	t.Helper()
+	optionsOnce.Do(func() {
+		raw, err := conformanceFile("options.json")
+		if err != nil {
+			optionsErr = err
+			return
+		}
+		optionsData = &optionTable{}
+		optionsErr = json.Unmarshal(raw, optionsData)
+	})
+	if optionsErr != nil {
+		t.Fatalf("options.json: %v", optionsErr)
+	}
+	return optionsData
+}
+
+// goPath is the Go path of a Node option path; false when options.json doesn't list it.
+func (o *optionTable) goPath(node string) (string, bool) {
+	for _, x := range o.Options {
+		if x.Node == node {
+			return x.Go, true
+		}
+	}
+	return "", false
 }
 
 // normalized round-trips a value through JSON, for comparing with decoded vectors.
@@ -426,38 +582,647 @@ func TestConformancePure(t *testing.T) {
 	})
 }
 
-// optionsFrom maps the Node options used by the vectors onto Options.
-func optionsFrom(t *testing.T, o map[string]any) Options {
+// TestConformanceCoversEverySection fails when vectors.json gains a section no test here reads.
+func TestConformanceCoversEverySection(t *testing.T) {
+	loadVectors(t)
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(vectorsRaw, &top); err != nil {
+		t.Fatal(err)
+	}
+	var mw map[string]json.RawMessage
+	if err := json.Unmarshal(top["middleware"], &mw); err != nil {
+		t.Fatal(err)
+	}
+	covered := map[string]bool{
+		"generatedBy": true, "site": true, "secret": true, "key": true, "now": true,
+		"parseSiteKey": true, "cookieValue": true, "verdicts": true, "resolveCollect": true, "skipMatcher": true,
+		"collectAttributes": true, "normalizeEndpoint": true, "privateUrl": true, "values": true, "describeExchange": true,
+		"isApiLike": true, "isSpeculative": true, "toolOf": true, "browserIncoherence": true, "watchworthy": true,
+		"paths": true, "allowance": true, "hmac": true, "normalizeIp": true, "clientAddress": true, "canonicalPath": true,
+		"pathRules": true, "configErrors": true, "configValid": true, "flagged": true, "answers": true, "cspNonce": true,
+		"renderScriptTag": true, "testCookie": true, "middleware": true,
+	}
+	for k := range top {
+		if !covered[k] {
+			t.Errorf("vectors.json section %q has no Go test", k)
+		}
+	}
+	for k := range mw {
+		switch k {
+		case "scriptTags", "inject", "proxy", "proxyAddressesOff", "summaries", "scenarios":
+		default:
+			t.Errorf("vectors.json section middleware.%q has no Go test", k)
+		}
+	}
+}
+
+func TestConformanceAddressesAndPaths(t *testing.T) {
+	v := loadVectors(t)
+	t.Run("normalizeIp", func(t *testing.T) {
+		for _, c := range v.NormalizeIP {
+			want := ""
+			if c.Out != nil {
+				want = *c.Out
+			}
+			if got := normalizeIP(c.Token); got != want {
+				t.Errorf("%q: got %q, want %q", c.Token, got, want)
+			}
+		}
+	})
+	t.Run("clientAddress", func(t *testing.T) {
+		for _, c := range v.ClientAddress {
+			if c.Framework != nil {
+				// Go has no framework step: no router resolves an address Reguard could read (Go code
+				// rewrites the peer itself, or sets ClientIP).
+				t.Logf("skip %q: no framework step in Go", c.Why)
+				continue
+			}
+			opt, skip := clientIPFromNode(c.Mode)
+			if skip != "" {
+				t.Fatalf("%s: %s", c.Why, skip)
+			}
+			mode, err := checkClientIP(opt)
+			if err != nil {
+				t.Fatalf("%s: %v", c.Why, err)
+			}
+			platform := ""
+			if c.Platform != nil {
+				platform = *c.Platform
+			}
+			headers := c.Headers
+			req := addressRequest{peer: c.Peer, header: func(n string) (string, bool) {
+				s, ok := headers[strings.ToLower(n)]
+				return s, ok
+			}}
+			got := resolveClientAddress(req, mode, platform)
+			if got.address != c.Out.Address || got.internal != c.Out.Internal || got.via != c.Out.Via {
+				t.Errorf("%s: got %+v, want %+v", c.Why, got, c.Out)
+			}
+		}
+	})
+	t.Run("canonicalPath", func(t *testing.T) {
+		for _, c := range v.CanonicalPath {
+			if got := canonicalPath(c.Target); got.raw != c.Out.Raw || got.decoded != c.Out.Decoded {
+				t.Errorf("%q: got %+v, want %+v", c.Target, got, c.Out)
+			}
+		}
+	})
+	t.Run("pathRules", func(t *testing.T) {
+		for _, c := range v.PathRules {
+			m, p := skipMatcher(c.Patterns), canonicalPath(c.Target)
+			if either, both := matchesEither(m, p), matchesBoth(m, p); either != c.Either || both != c.Both {
+				t.Errorf("%v %q: got either %v both %v, want %v %v", c.Patterns, c.Target, either, both, c.Either, c.Both)
+			}
+		}
+	})
+}
+
+func TestConformanceVerdictsAndAnswers(t *testing.T) {
+	v := loadVectors(t)
+	t.Run("flagged", func(t *testing.T) {
+		for _, c := range v.Flagged {
+			var labels []Label
+			switch x := c.Labels.(type) {
+			case string: // Node takes one label as a string; Go always a slice
+				labels = []Label{Label(x)}
+			case []any:
+				labels = []Label{}
+				for _, l := range x {
+					labels = append(labels, Label(l.(string)))
+				}
+			}
+			verdict := &Verdict{V: 1, Sid: "s", Site: v.Site, Outcome: "review", Claims: c.Claims, Exp: v.Now}
+			if got := verdict.Flagged(labels, Stage(c.MinStage)); got != c.Out {
+				t.Errorf("%s labels %v minStage %q: got %v", jsonOf(c.Claims), c.Labels, c.MinStage, got)
+			}
+		}
+	})
+	t.Run("answers", func(t *testing.T) {
+		for _, c := range v.Answers {
+			if ct, body := defaultAnswer(Reason(c.Reason), c.HTML); ct != c.Out.ContentType || body != c.Out.Body {
+				t.Errorf("%s html=%v: got %s %s", c.Reason, c.HTML, ct, body)
+			}
+		}
+	})
+	t.Run("cspNonce", func(t *testing.T) {
+		for _, c := range v.CSPNonce {
+			want := ""
+			if c.Out != nil {
+				want = *c.Out
+			}
+			if got := cspNonce(c.CSP); got != want {
+				t.Errorf("%q: got %q, want %q", c.CSP, got, want)
+			}
+		}
+	})
+	t.Run("renderScriptTag", func(t *testing.T) {
+		for _, c := range v.RenderScriptTag {
+			collect := resolveCollectValue(c.Collect, func(m string) { t.Errorf("collect %v: %s", c.Collect, m) })
+			got := renderScriptTag(tagSettings{site: v.Site, collect: collect, fresh: c.Fresh, cookieDomain: c.CookieDomain}, c.Nonce)
+			if got != c.Out {
+				t.Errorf("%+v:\n got %s\nwant %s", c, got, c.Out)
+			}
+		}
+	})
+	t.Run("testCookie", func(t *testing.T) {
+		// reguardtest.Cookie (tested against the same vectors in its own package) is this builder.
+		key := parseSiteKey(v.Key)
+		for _, c := range v.TestCookie {
+			claims := make([]sign.Claim, len(c.Claims))
+			for i, cl := range c.Claims {
+				claims[i] = sign.Claim{Rule: cl.Rule, Label: string(cl.Label), Stage: string(cl.Stage)}
+			}
+			if got := sign.TestCookie(key.Secret, key.Site, c.Sid, claims, c.IssuedAt); got != c.Out {
+				t.Errorf("%s:\n got %s\nwant %s", c.Sid, got, c.Out)
+			}
+		}
+	})
+}
+
+// ---------------------------------------------------------------------------------------------
+// Options, from the vectors' Node names (through options.json)
+// ---------------------------------------------------------------------------------------------
+
+// fromNode builds Options from options written the Node way. skip says why an input can't be
+// written in Go at all (Go's compiler refuses it), so there is nothing to check.
+func fromNode(table *optionTable, in map[string]any) (opts Options, skip string) {
+	for k, v := range in {
+		if _, ok := table.goPath(k); !ok {
+			return opts, fmt.Sprintf("%q isn't an option: Options has no such field, so it can't compile", k)
+		}
+		wrong := func(goType string) string {
+			return fmt.Sprintf("%s is %s in the vector: Go's compiler refuses it for a %s", k, jsonOf(v), goType)
+		}
+		switch k {
+		case "forward":
+			return opts, "forward was removed in 0.8: Options has no NoForward field, so it can't compile"
+		case "key", "previousKey", "collector", "cookieDomain", "sourceMaps":
+			s, ok := v.(string)
+			if !ok {
+				return opts, wrong("string")
+			}
+			switch k {
+			case "key":
+				opts.Key = s
+			case "previousKey":
+				opts.PreviousKey = s
+			case "collector":
+				opts.Collector = s
+			case "cookieDomain":
+				opts.CookieDomain = s
+			case "sourceMaps":
+				opts.SourceMaps = SourceMapPolicy(s)
+			}
+		case "inject", "watchSessionless", "debug":
+			b, ok := v.(bool)
+			if !ok {
+				return opts, wrong("bool")
+			}
+			switch k {
+			case "inject":
+				opts.NoInject = !b
+			case "watchSessionless":
+				opts.NoWatchSessionless = !b
+			case "debug":
+				opts.Debug = b
+			}
+		case "timeoutMs", "flushIntervalMs":
+			d, skip := durationFromNode(k, v, false)
+			if skip != "" {
+				return opts, skip
+			}
+			if k == "timeoutMs" {
+				opts.Timeout = d
+			} else {
+				opts.FlushInterval = d
+			}
+		case "ignore":
+			list, ok := stringsFromNode(v)
+			if !ok {
+				return opts, wrong("[]string")
+			}
+			opts.Ignore = list
+		case "block":
+			switch x := v.(type) {
+			case bool:
+				if x {
+					opts.Block = &Block{}
+				}
+			case map[string]any:
+				b, skip := blockFromNode(table, x)
+				if skip != "" {
+					return opts, skip
+				}
+				opts.Block = b
+			default:
+				return opts, wrong("*Block")
+			}
+		case "collect":
+			x, ok := v.(map[string]any)
+			if !ok {
+				return opts, wrong("Collect")
+			}
+			c, skip := collectFromNode(table, x)
+			if skip != "" {
+				return opts, skip
+			}
+			opts.Collect = c
+		case "clientIp":
+			c, skip := clientIPFromNode(v)
+			if skip != "" {
+				return opts, skip
+			}
+			opts.ClientIP = c
+		default: // logger, fetch, onError, ignoreIf: functions and objects, never in the vectors
+			return opts, fmt.Sprintf("%s can't be written in JSON", k)
+		}
+	}
+	return opts, ""
+}
+
+func stringsFromNode(v any) ([]string, bool) {
+	list, ok := v.([]any)
+	if !ok {
+		return nil, false
+	}
+	out := []string{}
+	for _, x := range list {
+		s, ok := x.(string)
+		if !ok {
+			return nil, false
+		}
+		out = append(out, s)
+	}
+	return out, true
+}
+
+// intFromNode reads a whole number. Go's zero means the default, so a Node 0 is reguard.None
+// where Go has that (none), and can't be written otherwise.
+func intFromNode(name string, v any, none bool) (int, string) {
+	f, ok := v.(float64)
+	if !ok || f != float64(int(f)) {
+		return 0, fmt.Sprintf("%s is %s in the vector: Go's compiler refuses it for an int", name, jsonOf(v))
+	}
+	if f == 0 {
+		if none {
+			return None, ""
+		}
+		return 0, fmt.Sprintf("%s is 0 in the vector: Go's zero value means the default, so it can't be written", name)
+	}
+	return int(f), ""
+}
+
+func durationFromNode(name string, v any, none bool) (time.Duration, string) {
+	f, ok := v.(float64)
+	if !ok {
+		return 0, fmt.Sprintf("%s is %s in the vector: Go's compiler refuses it for a time.Duration", name, jsonOf(v))
+	}
+	if f == 0 {
+		if none {
+			return None, ""
+		}
+		return 0, fmt.Sprintf("%s is 0 in the vector: Go's zero value means the default, so it can't be written", name)
+	}
+	return time.Duration(f * float64(time.Millisecond)), ""
+}
+
+func blockFromNode(table *optionTable, in map[string]any) (*Block, string) {
+	b := &Block{}
+	for k, v := range in {
+		name := "block." + k
+		if _, ok := table.goPath(name); !ok {
+			return nil, fmt.Sprintf("%q isn't an option: Block has no such field, so it can't compile", name)
+		}
+		wrong := func(goType string) string {
+			return fmt.Sprintf("%s is %s in the vector: Go's compiler refuses it for a %s", name, jsonOf(v), goType)
+		}
+		switch k {
+		case "labels":
+			list, ok := stringsFromNode(v)
+			if !ok {
+				return nil, wrong("[]Label")
+			}
+			b.Labels = []Label{}
+			for _, s := range list {
+				b.Labels = append(b.Labels, Label(s))
+			}
+		case "status":
+			n, skip := intFromNode(name, v, false)
+			if skip != "" {
+				return nil, skip
+			}
+			b.Status = n
+		case "minStage":
+			s, ok := v.(string)
+			if !ok {
+				return nil, wrong("Stage")
+			}
+			b.MinStage = Stage(s)
+		case "dryRun":
+			switch x := v.(type) {
+			case bool:
+				b.DryRun = x
+			case []any:
+				list, ok := stringsFromNode(x)
+				if !ok {
+					return nil, wrong("[]Reason")
+				}
+				b.DryRunReasons = []Reason{}
+				for _, s := range list {
+					b.DryRunReasons = append(b.DryRunReasons, Reason(s))
+				}
+			default:
+				return nil, wrong("bool or []Reason")
+			}
+		case "allow", "require":
+			list, ok := stringsFromNode(v)
+			if !ok {
+				return nil, wrong("[]string")
+			}
+			if k == "allow" {
+				b.Allow = list
+			} else {
+				b.Require = list
+			}
+		case "requireMaxAgeMs", "requireGraceMs", "requireRefreshMs":
+			d, skip := durationFromNode(name, v, k != "requireMaxAgeMs")
+			if skip != "" {
+				return nil, skip
+			}
+			switch k {
+			case "requireMaxAgeMs":
+				b.RequireMaxAge = d
+			case "requireGraceMs":
+				b.RequireGrace = d
+			default:
+				b.RequireRefresh = d
+			}
+		case "requireGraceRequests", "requireGracePages", "requireRefreshRequests":
+			n, skip := intFromNode(name, v, true)
+			if skip != "" {
+				return nil, skip
+			}
+			switch k {
+			case "requireGraceRequests":
+				b.RequireGraceRequests = n
+			case "requireGracePages":
+				b.RequireGracePages = n
+			default:
+				b.RequireRefreshRequests = n
+			}
+		case "pace":
+			switch x := v.(type) {
+			case bool:
+				b.NoPace = !x
+			case map[string]any:
+				p := &Pace{}
+				for kind, rate := range x {
+					rname := name + "." + kind
+					if _, ok := table.goPath(rname); !ok {
+						return nil, fmt.Sprintf("%q isn't an option: Pace has no such field, so it can't compile", rname)
+					}
+					r, ok := rate.(map[string]any)
+					if !ok {
+						return nil, fmt.Sprintf("%s is %s in the vector: Go's compiler refuses it for a PaceRate", rname, jsonOf(rate))
+					}
+					var pr PaceRate
+					for field, fv := range r {
+						fname := rname + "." + field
+						switch field {
+						case "burst":
+							n, skip := intFromNode(fname, fv, false)
+							if skip != "" {
+								return nil, skip
+							}
+							pr.Burst = n
+						case "perSecond":
+							f, ok := fv.(float64)
+							if !ok {
+								return nil, fmt.Sprintf("%s is %s in the vector: Go's compiler refuses it for a float64", fname, jsonOf(fv))
+							}
+							if f == 0 {
+								return nil, fname + " is 0 in the vector: Go's zero value means the default, so it can't be written"
+							}
+							pr.PerSecond = f
+						default:
+							return nil, fmt.Sprintf("%q isn't an option: PaceRate has no such field, so it can't compile", fname)
+						}
+					}
+					switch kind {
+					case "documents":
+						p.Documents = pr
+					case "api":
+						p.API = pr
+					case "notFound":
+						p.NotFound = pr
+					}
+				}
+				b.Pace = p
+			default:
+				return nil, wrong("*Pace")
+			}
+		default: // allowIf, respond, onBlock
+			return nil, fmt.Sprintf("%s can't be written in JSON", name)
+		}
+	}
+	return b, ""
+}
+
+func collectFromNode(table *optionTable, in map[string]any) (Collect, string) {
+	var c Collect
+	for k, v := range in {
+		name := "collect." + k
+		if _, ok := table.goPath(name); !ok {
+			return c, fmt.Sprintf("%q isn't an option: Collect has no such field, so it can't compile", name)
+		}
+		wrong := func(goType string) string {
+			return fmt.Sprintf("%s is %s in the vector: Go's compiler refuses it for a %s", name, jsonOf(v), goType)
+		}
+		switch k {
+		case "pages", "addresses":
+			s, ok := v.(string)
+			if !ok {
+				return c, wrong("string")
+			}
+			if k == "pages" {
+				c.Pages = s
+			} else {
+				c.Addresses = s
+			}
+		case "behavior", "requests":
+			b, ok := v.(bool)
+			if !ok {
+				return c, wrong("bool")
+			}
+			if k == "behavior" {
+				c.NoBehavior = !b
+			} else {
+				c.NoRequests = !b
+			}
+		case "skip":
+			list, ok := stringsFromNode(v)
+			if !ok {
+				return c, wrong("[]string")
+			}
+			c.Skip = list
+		}
+	}
+	return c, ""
+}
+
+// clientIPFromNode: "auto", "socket", {header}, {hops} or {proxies} as a ClientIP. Any other
+// string becomes a Mode (Go can hold it; New refuses it).
+func clientIPFromNode(v any) (ClientIP, string) {
+	switch x := v.(type) {
+	case string:
+		if x == "auto" {
+			return ClientIP{}, ""
+		}
+		return ClientIP{Mode: ClientIPMode(x)}, ""
+	case map[string]any:
+		var c ClientIP
+		for k, fv := range x {
+			switch k {
+			case "header":
+				s, ok := fv.(string)
+				if !ok {
+					return c, "clientIp.header isn't a string in the vector: Go's compiler refuses it"
+				}
+				c.Header = s
+				if len(x) == 1 {
+					c.Mode = ClientIPHeader
+				}
+			case "hops":
+				f, ok := fv.(float64)
+				if !ok || f != float64(int(f)) {
+					return c, "clientIp.hops isn't a whole number in the vector: Go's compiler refuses it"
+				}
+				c.Hops = int(f)
+				if len(x) == 1 {
+					c.Mode = ClientIPHops
+				}
+			case "proxies":
+				list, ok := stringsFromNode(fv)
+				if !ok {
+					return c, "clientIp.proxies isn't a list of strings in the vector: Go's compiler refuses it"
+				}
+				c.Proxies = list
+				if len(x) == 1 {
+					c.Mode = ClientIPProxies
+				}
+			default:
+				return c, fmt.Sprintf("clientIp.%s isn't a field of ClientIP, so it can't compile", k)
+			}
+		}
+		return c, ""
+	}
+	return ClientIP{}, fmt.Sprintf("clientIp is %s in the vector: Go's compiler refuses it for a ClientIP", jsonOf(v))
+}
+
+// errorPath is the Go path for a Node option path in an error, through options.json. block.dryRun
+// is two fields in Go: DryRun for true, DryRunReasons for a list.
+func errorPath(t *testing.T, table *optionTable, node string, in map[string]any) string {
 	t.Helper()
-	var opts Options
-	if c, ok := o["collect"].(map[string]any); ok {
-		if s, ok := c["pages"].(string); ok {
-			opts.Collect.Pages = s
+	goPath, ok := table.goPath(node)
+	if !ok {
+		t.Fatalf("options.json has no %q", node)
+	}
+	if node == "block.dryRun" {
+		if _, list := in["block"].(map[string]any)["dryRun"].([]any); list {
+			return "Block.DryRunReasons"
 		}
-		if s, ok := c["addresses"].(string); ok {
-			opts.Collect.Addresses = s
+		return "Block.DryRun"
+	}
+	return goPath
+}
+
+func TestConformanceOptions(t *testing.T) {
+	v := loadVectors(t)
+	table := loadOptionTable(t)
+	t.Setenv("REGUARD_KEY", "") // validation comes before the key check: no key needed
+	t.Run("configErrors", func(t *testing.T) {
+		checked := 0
+		for _, c := range v.ConfigErrors {
+			if c.Error == nil {
+				t.Fatalf("%s: a configErrors case without an error", jsonOf(c.Options))
+			}
+			opts, skip := fromNode(table, c.Options)
+			if skip != "" {
+				t.Logf("skip %s: %s", jsonOf(c.Options), skip)
+				continue
+			}
+			checked++
+			opts.Logger = quiet
+			want := ConfigError{Option: errorPath(t, table, c.Error.Option, c.Options), Code: ConfigErrorCode(c.Error.Code)}
+			if want.Code == "invalid_type" {
+				// A Node value of the wrong type that Go can still hold (a ClientIPMode string that
+				// isn't a mode) is a wrong value in Go: there are no type errors at run time.
+				want.Code = CodeInvalidValue
+			}
+			rg, err := New(opts)
+			var got *ConfigError
+			if !errors.As(err, &got) || got.Option != want.Option || got.Code != want.Code {
+				t.Errorf("%s: got %v (%#v), want %s %s", jsonOf(c.Options), err, rg, want.Option, want.Code)
+				continue
+			}
+			func() {
+				defer func() {
+					if p, ok := recover().(*ConfigError); !ok || p.Option != want.Option {
+						t.Errorf("%s: MustNew panicked with %v", jsonOf(c.Options), p)
+					}
+				}()
+				MustNew(opts)
+			}()
 		}
-		if b, ok := c["behavior"].(bool); ok && !b {
-			opts.Collect.NoBehavior = true
+		if checked == 0 {
+			t.Error("no configErrors case could be checked")
 		}
-		if list, ok := c["skip"].([]any); ok {
-			for _, s := range list {
-				opts.Collect.Skip = append(opts.Collect.Skip, s.(string))
+	})
+	t.Run("configValid", func(t *testing.T) {
+		for _, c := range v.ConfigValid {
+			opts, skip := fromNode(table, c.Options)
+			if skip != "" {
+				t.Errorf("%s: %s", jsonOf(c.Options), skip)
+				continue
+			}
+			cfg, err := checkOptions(opts)
+			if err != nil {
+				t.Errorf("%s: %v", jsonOf(c.Options), err)
+				continue
+			}
+			got := map[string]any{"blocking": cfg.block != nil, "dryRun": []string{}, "minStage": nil, "pace": nil, "cookieDomain": nil}
+			if b := cfg.block; b != nil {
+				dry := []string{}
+				for r, on := range b.dryRun {
+					if on {
+						dry = append(dry, string(r))
+					}
+				}
+				sort.Strings(dry)
+				got["dryRun"], got["minStage"] = dry, b.minStage
+				if p := b.pace; p != nil {
+					rate := func(r PaceRate) map[string]any { return map[string]any{"burst": r.Burst, "perSecond": r.PerSecond} }
+					got["pace"] = map[string]any{"documents": rate(p.Documents), "api": rate(p.API), "notFound": rate(p.NotFound)}
+				}
+			}
+			if cfg.cookieDomain != "" {
+				got["cookieDomain"] = cfg.cookieDomain
+			}
+			switch m := cfg.clientIP; m.mode {
+			case ClientIPHeader:
+				got["clientIp"] = map[string]any{"header": m.header}
+			case ClientIPHops:
+				got["clientIp"] = map[string]any{"hops": m.hops}
+			case ClientIPProxies:
+				got["clientIp"] = map[string]any{"proxies": m.raw}
+			default:
+				got["clientIp"] = string(m.mode)
+			}
+			if !reflect.DeepEqual(normalized(t, got), normalized(t, c.Out)) {
+				t.Errorf("%s:\n got %s\nwant %s", jsonOf(c.Options), jsonOf(got), jsonOf(c.Out))
 			}
 		}
-	}
-	if b, ok := o["block"].(map[string]any); ok {
-		opts.Block = &Block{}
-		if list, ok := b["require"].([]any); ok {
-			for _, s := range list {
-				opts.Block.Require = append(opts.Block.Require, s.(string))
-			}
-		}
-		if ms, ok := b["requireMaxAgeMs"].(float64); ok {
-			opts.Block.RequireMaxAge = time.Duration(ms) * time.Millisecond
-		}
-	}
-	return opts
+	})
 }
 
 // fakeCollector answers like the vectors' stand-in: summaries get {"ok":true}; anything else gets
@@ -546,17 +1311,29 @@ var plainClient = &http.Client{
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
+// nodeOptions builds Options from a vector's Node options; every middleware vector can be written
+// in Go.
+func nodeOptions(t *testing.T, in map[string]any) Options {
+	t.Helper()
+	opts, skip := fromNode(loadOptionTable(t), in)
+	if skip != "" {
+		t.Fatalf("%s: %s", jsonOf(in), skip)
+	}
+	opts.Logger = quiet
+	return opts
+}
+
 func TestConformanceMiddleware(t *testing.T) {
 	v := loadVectors(t)
 	m := v.Middleware
 
 	t.Run("scriptTags", func(t *testing.T) {
 		for _, c := range m.ScriptTags {
-			opts := optionsFrom(t, c.Options)
-			opts.Key, opts.Collector, opts.NoForward = v.Key, "http://127.0.0.1:9", true
-			rg := New(opts)
-			if string(rg.tag) != c.Tag {
-				t.Errorf("%v:\n got %s\nwant %s", c.Options, rg.tag, c.Tag)
+			opts := nodeOptions(t, c.Options)
+			opts.Key, opts.Collector, opts.Collect.NoRequests = v.Key, "http://127.0.0.1:9", true
+			rg := mustNew(t, opts)
+			if got := string(rg.ScriptTag("")); got != c.Tag {
+				t.Errorf("%v:\n got %s\nwant %s", c.Options, got, c.Tag)
 			}
 			srv := httptest.NewServer(rg.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "text/html")
@@ -573,7 +1350,7 @@ func TestConformanceMiddleware(t *testing.T) {
 	})
 
 	t.Run("inject", func(t *testing.T) {
-		rg := New(Options{Key: v.Key, Collector: "http://127.0.0.1:9", NoForward: true})
+		rg := mustNew(t, Options{Key: v.Key, Collector: "http://127.0.0.1:9", Collect: Collect{NoRequests: true}})
 		for _, c := range m.Inject {
 			c := c
 			srv := httptest.NewServer(rg.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -596,7 +1373,7 @@ func TestConformanceMiddleware(t *testing.T) {
 			if c.ContentLength != nil && cl != *c.ContentLength {
 				t.Errorf("%s: content-length %q, want %q", c.Why, cl, *c.ContentLength)
 			}
-			if c.ContentLength == nil && cl != "" && cl != itoa(len(body)) {
+			if c.ContentLength == nil && cl != "" && cl != fmt.Sprint(len(body)) {
 				t.Errorf("%s: content-length %q for a %d-byte body", c.Why, cl, len(body))
 			}
 		}
@@ -608,7 +1385,7 @@ func TestConformanceMiddleware(t *testing.T) {
 			want    map[string]string
 		}{{Collect{}, m.Proxy.UpstreamHeaders}, {Collect{Addresses: "off"}, m.ProxyAddressesOff.UpstreamHeaders}} {
 			col := newFakeCollector(t)
-			rg := New(Options{Key: v.Key, Collector: col.URL, NoForward: true, Collect: tc.collect})
+			rg := mustNew(t, Options{Key: v.Key, Collector: col.URL, Collect: Collect{Addresses: tc.collect.Addresses, NoRequests: true}})
 			srv := httptest.NewServer(rg.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				t.Error("the app never sees /_s/*")
 			})))
@@ -648,15 +1425,18 @@ func TestConformanceMiddleware(t *testing.T) {
 		reqs := m.Summaries.Requests
 		for _, tc := range []struct {
 			name    string
-			collect Collect
+			options map[string]any
 			want    summaryVector
 		}{
-			{"masked", Collect{}, m.Summaries.Masked},
-			{"hashed", Collect{Pages: "hashed"}, m.Summaries.Hashed},
-			{"off", Collect{Pages: "off", Addresses: "off"}, m.Summaries.Off},
+			{"masked", map[string]any{}, m.Summaries.Masked},
+			{"hashed", map[string]any{"collect": map[string]any{"pages": "hashed"}}, m.Summaries.Hashed},
+			{"off", map[string]any{"collect": map[string]any{"pages": "off", "addresses": "off"}}, m.Summaries.Off},
 		} {
 			col := newFakeCollector(t)
-			rg := New(Options{Key: v.Key, Collector: col.URL, Collect: tc.collect, FlushInterval: time.Hour, Ignore: func(p string) bool { return p == "/healthz" }})
+			tc.options["ignore"] = []any{"/healthz"}
+			opts := nodeOptions(t, tc.options)
+			opts.Key, opts.Collector, opts.FlushInterval = v.Key, col.URL, time.Hour
+			rg := mustNew(t, opts)
 			srv := httptest.NewServer(rg.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				for _, q := range reqs {
 					if pathOf(q.Path) == r.URL.Path {
@@ -714,9 +1494,66 @@ func TestConformanceMiddleware(t *testing.T) {
 			}
 		}
 	})
-}
 
-func itoa(n int) string {
-	b, _ := json.Marshal(n)
-	return string(b)
+	t.Run("scenarios", func(t *testing.T) {
+		for _, sc := range m.Scenarios {
+			sc := sc
+			t.Run(sc.Why, func(t *testing.T) {
+				if sc.Peer != "127.0.0.1" {
+					t.Fatalf("peer %q: httptest servers listen on 127.0.0.1", sc.Peer)
+				}
+				col := newFakeCollector(t)
+				opts := nodeOptions(t, sc.Options)
+				opts.Key, opts.Collector, opts.FlushInterval = v.Key, col.URL, time.Hour
+				rg := mustNew(t, opts)
+				step := 0
+				srv := httptest.NewServer(rg.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					a := sc.Steps[step].App
+					w.Header().Set("X-App", "ran")
+					if d := DecisionFromRequest(r); d != nil {
+						w.Header().Set("X-Decision", fmt.Sprintf("%s:%t", d.Reason, d.DryRun))
+					}
+					w.Header().Set("Content-Type", a.ContentType)
+					w.WriteHeader(a.Status)
+					_, _ = w.Write([]byte(a.Body))
+				})))
+				defer func() {
+					srv.Close()
+					_ = rg.Close(context.Background())
+				}()
+				for i, s := range sc.Steps {
+					step = i
+					method := s.Method
+					if method == "" {
+						method = "GET"
+					}
+					res := send(t, plainClient, srv.URL, method, s.Path, s.Headers)
+					body, _ := io.ReadAll(res.Body)
+					res.Body.Close()
+					got := scenarioResult{Status: res.StatusCode, AppRan: res.Header.Get("X-App") == "ran"}
+					if ra := res.Header.Values("Retry-After"); len(ra) > 0 {
+						got.RetryAfter = &ra[0]
+					}
+					if strings.Contains(res.Header.Get("Content-Type"), "application/json") && len(res.Header.Values("X-App")) == 0 {
+						var answer struct {
+							Code *string `json:"code"`
+						}
+						if json.Unmarshal(body, &answer) == nil {
+							got.Code = answer.Code
+						}
+					}
+					if xd := res.Header.Get("X-Decision"); xd != "" {
+						reason, dry, _ := strings.Cut(xd, ":")
+						got.Decision = &struct {
+							Reason string `json:"reason"`
+							DryRun bool   `json:"dryRun"`
+						}{reason, dry == "true"}
+					}
+					if want := sc.Expect[i]; !reflect.DeepEqual(normalized(t, got), normalized(t, want)) {
+						t.Errorf("step %d (%s %s %v):\n got %s\nwant %s", i+1, method, s.Path, s.Headers, jsonOf(got), jsonOf(want))
+					}
+				}
+			})
+		}
+	})
 }

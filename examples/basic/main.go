@@ -27,10 +27,13 @@ const page = `<!doctype html>
 <body><h1>Shop</h1><a href="/next">Next page</a></body></html>`
 
 func main() {
-	rg := reguard.New(reguard.Options{
+	rg, err := reguard.New(reguard.Options{
 		// Block only claims validated for restriction, and let /api/items answer live pages only.
-		Block: &reguard.Block{MinStage: "enforce", Require: []string{"/api/items"}},
+		Block: &reguard.Block{MinStage: reguard.StageEnforce, Require: []string{"/api/items"}},
 	})
+	if err != nil {
+		log.Fatal(err) // a *reguard.ConfigError names the option
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/verdict", func(w http.ResponseWriter, r *http.Request) {
@@ -40,11 +43,15 @@ func main() {
 			_, _ = w.Write([]byte("null"))
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"sid": v.Sid, "site": v.Site, "outcome": v.Outcome, "claims": len(v.Claims), "flagged": v.IsFlagged()})
+		_ = json.NewEncoder(w).Encode(map[string]any{"sid": v.Sid, "site": v.Site, "outcome": v.Outcome, "source": v.Source, "claims": len(v.Claims), "flagged": v.IsFlagged()})
 	})
 	mux.HandleFunc("/api/items", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`[{"id":1},{"id":2}]`))
+	})
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(rg.Status())
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" && r.URL.Path != "/next" {
@@ -72,8 +79,8 @@ func main() {
 		<-stop
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = srv.Shutdown(ctx)
-		_ = rg.Close(ctx) // send the last summaries
+		_ = srv.Shutdown(ctx) // stop taking requests and let the ones in flight finish
+		_ = rg.Close(ctx)     // then send the last summaries
 		close(done)
 	}()
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {

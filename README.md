@@ -12,75 +12,128 @@ Put your site key in the server's environment as `REGUARD_KEY` (it looks like
 `rgk.your-site.v1.…`; copy it from https://reguard.site/app/). Then wrap your handler:
 
 ```go
-rg := reguard.New(reguard.Options{})
-defer rg.Close(context.Background()) // sends the last summaries
+rg, err := reguard.New(reguard.Options{})
+if err != nil {
+	log.Fatal(err) // a *reguard.ConfigError names the option, e.g. "Block.MinStage"
+}
+srv := &http.Server{Addr: ":8080", Handler: rg.Handler(mux)}
+go func() {
+	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		log.Fatal(err)
+	}
+}()
 
-http.ListenAndServe(":8080", rg.Handler(mux))
+stop, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+defer cancel()
+<-stop.Done()
+ctx, done := context.WithTimeout(context.Background(), 5*time.Second)
+defer done()
+_ = srv.Shutdown(ctx) // stop taking requests, finish the ones in flight
+_ = rg.Close(ctx)     // then send the last summaries
 ```
 
 The middleware serves `/_s/*` from your own domain, adds the Reguard script tag to your HTML pages,
-puts each visitor's verified verdict on the request, and sends Reguard short request summaries:
-hashes and shapes, never values. Addresses are sent only as a keyed hash. With no `REGUARD_KEY` it
-does nothing, so local development keeps working.
+puts each visitor's verdict on the request, and sends Reguard short request summaries: hashes and
+shapes, never values. Addresses are sent only as a keyed hash. With no `REGUARD_KEY` it passes
+everything through (and logs that once), so local development keeps working. Options are checked
+first either way.
 
-Any router that is an `http.Handler` works the same way:
+## Routers
+
+Anything that is an `http.Handler` works:
 
 ```go
 // chi
 r := chi.NewRouter()
 r.Use(rg.Middleware)
 
-// gin
-r := gin.Default()
-http.ListenAndServe(":8080", rg.Handler(r))
+// gin: wrap the engine (c.Stream notices a client leaving through Reguard's writer)
+r := gin.New()
+srv := &http.Server{Handler: rg.Handler(r)}
 
 // echo
 e := echo.New()
-http.ListenAndServe(":8080", rg.Handler(e))
+srv := &http.Server{Handler: rg.Handler(e)}
 ```
 
-(With gorilla/mux, wrap the router too: its `Use` runs only on matched routes.)
+With gorilla/mux, wrap the router too: its `Use` runs only on matched routes. fiber (fasthttp) is
+not supported: it isn't `net/http`.
 
-Read the verdict in a handler:
+## Reading the verdict
 
 ```go
-v := reguard.FromRequest(r) // gin: c.Request, echo: c.Request()
-if v.IsFlagged() {          // nil-safe; v.Flagged([]string{"unauthorized_extraction"}, "alert") narrows it
+v := reguard.FromRequest(r) // gin: c.Request, echo: c.Request(); nil when there is none
+if v.IsFlagged() {          // nil-safe
 	// slow down, show less, log it
 }
+v.Flagged([]reguard.Label{reguard.LabelUnauthorizedExtraction}, reguard.StageAlert) // narrower
+// v.Source: SourceBrowser (signed cookie), SourceServer (claims pushed to your server) or SourceBoth
 ```
 
-Turn blocking on when you trust what you see:
+## Blocking: dry run first
+
+Report what blocking would do, then turn it on reason by reason:
 
 ```go
-rg := reguard.New(reguard.Options{
-	Block: &reguard.Block{
-		MinStage: "alert",              // default "candidate"
-		Require:  []string{"/api/*"},   // these routes answer live pages only
-	},
-})
+rg, err := reguard.New(reguard.Options{Block: &reguard.Block{
+	DryRun:   true,               // decide and report, never answer; then DryRunReasons, then nothing
+	MinStage: reguard.StageAlert, // default StageCandidate (rules still on trial count)
+	Require:  []string{"/api/*"}, // these routes answer live pages only
+	Allow:    []string{"/webhooks/*"},
+	OnBlock:  func(d *reguard.Decision, r *http.Request) { log.Printf("%s %s", d.Reason, d.Path) },
+}})
+// In a handler: reguard.DecisionFromRequest(r) says what would have happened.
 ```
 
-Blocked requests get a 429 "slow down" answer; clients faster than a person get a short 429 with
-`Retry-After`; source maps answer 404. Reguard's own `/_s/*` paths are never blocked. Leave routes
-your integrations call with API keys out of `Require`.
+Once enforced, flagged visitors get 429 (`Block.Status`), `Require` routes without a fresh verdict
+get 429 with `Retry-After: 5`, clients faster than a person get 429 with `Retry-After: 2`, and
+source maps answer 404: a short page for page loads, JSON with a stable `code`
+(`reguard.blocked`, `reguard.require`, `reguard.pace`) otherwise. `Block.Respond` answers in your
+own way; `reguard.DefaultBlockResponse` is the default. CORS preflights are never judged, and
+`Require` routes stay open while Reguard can't take your summaries (see `rg.Status()`).
 
-Choose what Reguard receives (the tag carries the same choices to the browser):
+## Options
+
+| Option | Default | |
+|---|---|---|
+| `Key`, `PreviousKey` | `$REGUARD_KEY`, `$REGUARD_KEY_PREVIOUS` | the previous key verifies verdicts during a rotation |
+| `Collector` | `$REGUARD_COLLECTOR` or https://api.reguard.site | |
+| `NoInject` | false | add the tag yourself with `rg.ScriptTag(nonce)` |
+| `Block` | nil (off) | `Labels`, `Status`, `MinStage`, `DryRun`/`DryRunReasons`, `Allow`, `AllowIf`, `Respond`, `OnBlock`, `Require` and its `Require…` limits, `Pace`/`NoPace` |
+| `SourceMaps` | deny while blocking enforces anything | `SourceMapsDeny`, `SourceMapsAllow` |
+| `Ignore`, `IgnoreIf` | | paths and requests never summarized |
+| `Collect` | masked pages, hashed addresses | `Pages`, `Addresses`, `NoBehavior`, `NoRequests`, `Skip`: https://reguard.site/docs/data-controls/ |
+| `NoWatchSessionless` | false | |
+| `ClientIP` | `ClientIPAuto` | `ClientIPSocket`, `{Header: "CloudFront-Viewer-Address"}`, `{Hops: 2}`, `{Proxies: […]}`, `{Func: …}` |
+| `CookieDomain` | | e.g. `"example.com"`, so verdicts reach your API's subdomain |
+| `Debug` | `$REGUARD_DEBUG=1` | the setup at startup and each decision |
+| `Logger` | `slog.Default()` | a discard handler silences it |
+| `Timeout` | 10s | each call to Reguard (summaries, `/_s/*`) |
+| `HTTPClient`, `OnError`, `FlushInterval` | | advanced |
+
+Block options whose zero value means the default take `reguard.None` for an explicit zero, e.g.
+`RequireGraceRequests: reguard.None`.
+
+`ClientIPAuto` uses your host's header (Fly, Vercel, Railway, Netlify, App Engine),
+`cf-connecting-ip` from Cloudflare's addresses, else X-Forwarded-For read from the right. A request
+with no public address in the chain is your own (server-side rendering, health checks): never
+paced. If a load balancer or proxy rewrites `r.RemoteAddr` for you, `ClientIPSocket` is enough.
+
+`rg.Status()` reports the key fingerprint, the connection to Reguard and the blocking mode, for a
+health endpoint. `Flush`, `Hijack` (WebSockets), `CloseNotify` and `http.ResponseController` work
+through the middleware; a handler's panic is summarized as a 500 and goes on to `net/http`.
+
+## Tests
+
+`reguard.site/reguard/reguardtest` makes verdicts for your tests, without a browser:
 
 ```go
-reguard.Options{Collect: reguard.Collect{
-	Pages:      "masked",              // or "hashed" (keyed hashes only) or "off" (only the kind of request)
-	Addresses:  "hashed",              // or "off": nothing about visitors' addresses
-	NoBehavior: false,                 // true: no click, key or scroll timings from the browser
-	NoRequests: false,                 // true: no request summaries
-	Skip:       []string{"/account/*"}, // pages Reguard never runs on or reports
-}}
+key := reguardtest.Key("shop") // reguard.Options{Key: key}
+cookie, _ := reguardtest.Cookie(key, reguardtest.WithClaims(
+	reguardtest.Claim(reguard.LabelUnauthorizedExtraction, reguard.StageAlert)))
+req := httptest.NewRequest("GET", "/api/items", nil)
+req.Header.Set("Cookie", cookie) // flagged: 429 with Block on
 ```
-
-Each setting and what it costs in detection: https://reguard.site/docs/data-controls/
-
-The middleware never panics into your handlers and never delays a response: summaries go out in
-the background. `Flush`, `Hijack` (WebSockets) and `http.ResponseController` work through it.
 
 Full guide, verdicts, blocking and privacy: https://reguard.site/docs/
 

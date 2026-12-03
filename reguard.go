@@ -1,11 +1,10 @@
 package reguard
 
 import (
-	"context"
+	"crypto/sha256"
 	"fmt"
-	"log"
-	"math"
-	"net"
+	"html/template"
+	"log/slog"
 	"net/http"
 	"net/textproto"
 	"os"
@@ -13,229 +12,70 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
+
+	"reguard.site/reguard/internal/sign"
 )
 
 // Version of this SDK.
-const Version = "0.1.0"
+const Version = "0.8.0"
 
 // DefaultCollector is where Reguard answers.
 const DefaultCollector = "https://api.reguard.site"
 
-// Options configure the middleware. The zero value is the recommended setup: it reads REGUARD_KEY
-// and REGUARD_COLLECTOR from the environment.
-type Options struct {
-	// Key is your site key (`rgk.…`, from the dashboard). Default: $REGUARD_KEY.
-	Key string
-	// Collector is where Reguard answers. Default: $REGUARD_COLLECTOR or https://api.reguard.site.
-	Collector string
-	// NoInject stops adding the script tag to HTML pages.
-	NoInject bool
-	// Block answers flagged visitors for you. Nil (default): you decide, with FromRequest.
-	Block *Block
-	// NoForward stops request summaries (the same as Collect.NoRequests).
-	NoForward bool
-	// SourceMaps: "deny" answers 404 to *.map and drops SourceMap headers, so your original source
-	// never leaves your server (requests for maps are still reported); "allow" serves them. Default
-	// "deny" when Block is set, else "allow".
-	SourceMaps string
-	// Ignore lists paths never summarized (e.g. health checks).
-	Ignore func(path string) bool
-	// Collect chooses what Reguard receives.
-	Collect Collect
-	// NoWatchSessionless stops summaries of cookieless requests worth watching (scanners,
-	// crawlers, site copiers, scripts, scanner paths, source maps, not-found answers).
-	NoWatchSessionless bool
-	// OnError hears about failures (Reguard unreachable, refused summaries). Default: ignored.
-	OnError func(error)
-	// FlushInterval is how often queued summaries are sent. Default 2s.
-	FlushInterval time.Duration
-	// HTTPClient talks to Reguard. Default: a client of its own.
-	HTTPClient *http.Client
-}
-
-// Block decides who gets answered for you. The zero value blocks a visitor with any claim with
-// 429 and slows down clients that go faster than a person.
-type Block struct {
-	// Labels narrows blocking to claims with these labels (none: any label).
-	Labels []string
-	// Status answers blocked requests (default 429).
-	Status int
-	// MinStage is the least stage that blocks: "candidate" (default, includes claims not yet
-	// validated to a precision floor), "alert" or "enforce".
-	MinStage string
-	// Require lists routes that need a live Reguard script, e.g. []string{"/api/*"}: a request there
-	// without a fresh verdict (script blocked, cookies dropped, a lifted or stale verdict, a client
-	// that never ran the page) is answered like a flagged one. A page's own first calls can come
-	// before its script reports, so each tagged page a visitor is served opens a short grace. Leave
-	// out routes your integrations call with API keys.
-	Require []string
-	// RequireMaxAge is how old a verdict may be on Require routes (default 60s).
-	RequireMaxAge time.Duration
-	// RequireGrace is the grace after each tagged page (default 15s); RequireGraceRequests the calls
-	// allowed in it (default 30; negative: none).
-	RequireGrace         time.Duration
-	RequireGraceRequests int
-	// RequireGracePages is how many pages in a row a visitor may load without its script ever
-	// reporting before pages stop opening a grace (default 3; negative: none).
-	RequireGracePages int
-	// A verified verdict that aged past RequireMaxAge (an open page back from idle) still gets
-	// RequireRefreshRequests calls (default 30; negative: none) within RequireRefresh (default 10s),
-	// once per verdict.
-	RequireRefresh         time.Duration
-	RequireRefreshRequests int
-	// Pace sets the limits for clients faster than a person (nil: the defaults). Over a limit, a
-	// request gets 429 with a short Retry-After and Reguard hears about it at once.
-	Pace *Pace
-	// NoPace turns pace limits off.
-	NoPace bool
-}
-
-// Pace limits, each a burst then a steady rate. A zero PaceRate means its default.
-type Pace struct {
-	// Documents: pages from clients that don't present as a browser, per address (default 30, then
-	// 1 a second). Browsers send Sec-Fetch headers and are never paced by address.
-	Documents PaceRate
-	// API: calls on Require routes, per page session (default 60, then 5 a second).
-	API PaceRate
-	// NotFound: not-found answers to clients that don't present as a browser, per address (default
-	// 20, then 1 every 2 seconds); past it, the address cools down.
-	NotFound PaceRate
-}
-
-// PaceRate is a burst, then a steady rate per second.
-type PaceRate struct {
-	Burst     float64
-	PerSecond float64
-}
-
-var defaultPace = Pace{
-	Documents: PaceRate{Burst: 30, PerSecond: 1},
-	API:       PaceRate{Burst: 60, PerSecond: 5},
-	NotFound:  PaceRate{Burst: 20, PerSecond: 0.5},
-}
-
-type blockConfig struct {
-	labels          []string
-	status          int
-	minStage        string
-	require         []string
-	maxAgeMs        float64
-	graceMs         float64
-	graceRequests   int
-	gracePages      int
-	refreshRequests int
-	refreshMs       float64
-	pace            *Pace
-}
-
-func orInt(v, def int) int {
-	switch {
-	case v == 0:
-		return def
-	case v < 0:
-		return 0
-	}
-	return v
-}
-
-func orMs(d, def time.Duration) float64 {
-	switch {
-	case d == 0:
-		return float64(def.Milliseconds())
-	case d < 0:
-		return 0
-	}
-	return float64(d) / float64(time.Millisecond)
-}
-
-func newBlockConfig(b *Block) *blockConfig {
-	if b == nil {
-		return nil
-	}
-	c := &blockConfig{
-		labels:          b.Labels,
-		status:          b.Status,
-		minStage:        b.MinStage,
-		maxAgeMs:        orMs(b.RequireMaxAge, 60*time.Second),
-		graceMs:         orMs(b.RequireGrace, 15*time.Second),
-		graceRequests:   orInt(b.RequireGraceRequests, 30),
-		gracePages:      orInt(b.RequireGracePages, 3),
-		refreshRequests: orInt(b.RequireRefreshRequests, 30),
-		refreshMs:       orMs(b.RequireRefresh, 10*time.Second),
-	}
-	if c.status == 0 {
-		c.status = http.StatusTooManyRequests
-	}
-	if c.minStage == "" {
-		c.minStage = "candidate"
-	}
-	if len(b.Require) > 0 {
-		c.require = b.Require
-	}
-	if !b.NoPace {
-		p := defaultPace
-		if b.Pace != nil {
-			if b.Pace.Documents != (PaceRate{}) {
-				p.Documents = b.Pace.Documents
-			}
-			if b.Pace.API != (PaceRate{}) {
-				p.API = b.Pace.API
-			}
-			if b.Pace.NotFound != (PaceRate{}) {
-				p.NotFound = b.Pace.NotFound
-			}
-		}
-		c.pace = &p
-	}
-	return c
-}
-
-// freshSeconds is how often (seconds) the tag asks the page to refresh its verdict on Require
-// sites: half the allowed age.
-func freshSeconds(c *blockConfig) int {
-	if c == nil || c.require == nil {
-		return 0
-	}
-	s := int(math.Floor(c.maxAgeMs / 2000))
-	if s < 5 {
-		s = 5
-	}
-	return s
-}
-
 // Reguard is the middleware. Create it with New; it is safe for concurrent use.
 type Reguard struct {
+	enabled bool
+	log     *logger
+
 	site      string
 	key       string
 	secret    string
+	secrets   []string // the key's secret, then the previous key's
 	siteTag   string
 	collector string // base URL, no trailing slash, no /_s
 	client    *http.Client
 	onError   func(error)
+	timeout   time.Duration
+	health    *health
 
 	collect          collectSettings
 	skipped          func(string) bool
+	ignored          func(string) bool // nil: no Ignore list
+	ignoreIf         func(*http.Request) bool
 	forward          bool
-	ignore           func(string) bool
 	watchSessionless bool
 	inject           bool
-	tag              []byte
+	tags             tagSettings
 	block            *blockConfig
-	required         func(string) bool
+	required         func(string) bool // nil: no Require routes
+	allowed          func(string) bool // nil: no Allow list
 	denyMaps         bool
+	clientIP         clientIPConfig
+	platform         string
+	blocking         string
 	flushInterval    time.Duration
+	dryInterval      time.Duration
 
-	mu           sync.Mutex
-	grace        map[string]*graceEntry
-	refresh      map[string]*refreshEntry
-	cooling      map[string]float64
-	paceDocs     *allowance
-	paceAPI      *allowance
-	paceMisses   *allowance
-	pushed       map[string]pushedEntry
-	queue        []serverEvent
-	refusedUntil int64
+	mu            sync.Mutex
+	grace         map[string]*graceEntry
+	refresh       map[string]*refreshEntry
+	cooling       map[string]float64
+	paceDocs      *allowance
+	paceAPI       *allowance
+	paceMisses    *allowance
+	pushed        map[string]pushedEntry
+	queue         []serverEvent
+	crowd         map[string]*crowdEntry
+	crowdWarned   bool
+	reads         int
+	badSignatures int
+	readsSince    int64
+	dryCounts     map[Reason]int
+
+	proxyFailing atomic.Bool
 
 	flushMu  sync.Mutex
 	kick     chan struct{}
@@ -260,28 +100,88 @@ type pushedEntry struct {
 	until  int64
 }
 
-var passthroughOnce sync.Once
+type crowdEntry struct {
+	sids  map[string]bool
+	since int64
+}
 
-// New creates the middleware. With no usable key it passes every request through untouched (and
-// logs that once), so local development keeps working.
-func New(opts Options) *Reguard {
-	key := opts.Key
+var debugEnvRe = regexp.MustCompile(`(?i)^(?:1|true|yes)$`)
+
+// dryRunEvery is how often a dry run's decisions are logged (tests shorten it).
+var dryRunEvery = time.Minute
+
+// production: the environment says so (REGUARD_ENV, else ENV). Go has no convention of its own.
+func production() bool {
+	env := os.Getenv("REGUARD_ENV")
+	if env == "" {
+		env = os.Getenv("ENV")
+	}
+	return env == "production"
+}
+
+// keyShape describes a key for log lines, never its secret.
+func keyShape(key string) string {
+	quoted := ""
+	if len(key) >= 2 && strings.ContainsRune(`"'`, rune(key[0])) && strings.ContainsRune(`"'`, rune(key[len(key)-1])) {
+		quoted = " (it has quotes around it: remove them)"
+	}
+	head := key
+	if utf8.RuneCountInString(key) > 4 {
+		head = string([]rune(key)[:4])
+	}
+	return fmt.Sprintf("%q, %d characters%s", head+"…", utf8.RuneCountInString(key), quoted)
+}
+
+// New checks the options and creates the middleware. An option it can't use is a *ConfigError,
+// reported even when no key is set. With no usable key it passes every request through untouched
+// (and logs that once), so local development keeps working.
+func New(opts Options) (*Reguard, error) {
+	cfg, err := checkOptions(opts)
+	if err != nil {
+		return nil, err
+	}
+	log := &logger{custom: cfg.logger, debugging: cfg.debug || debugEnvRe.MatchString(os.Getenv("REGUARD_DEBUG"))}
+	key := cfg.key
 	if key == "" {
 		key = os.Getenv("REGUARD_KEY")
 	}
-	key = strings.TrimSpace(key)
+	key = sign.TrimJS(key)
 	parsed := parseSiteKey(key)
 	if parsed == nil || parsed.Site == "" {
-		passthroughOnce.Do(func() {
-			if parsed != nil {
-				log.Print("[reguard] this key has no site id (keys from before v0.4). Use the rgk.… key from your dashboard. Passing requests through.")
-			} else {
-				log.Print("[reguard] REGUARD_KEY is not set. Passing requests through.")
-			}
-		})
-		return &Reguard{}
+		level := slog.LevelWarn
+		if production() {
+			level = slog.LevelError
+		}
+		switch {
+		case key == "":
+			log.once("no-key", level, "REGUARD_KEY is not set: passing every request through (no script, no verdicts, no blocking).")
+		case parsed != nil:
+			log.once("no-key", level, "this key has no site id (a key from before v0.4): use the rgk.… key from your dashboard. Passing every request through.")
+		default:
+			log.once("no-key", level, fmt.Sprintf("REGUARD_KEY isn't a Reguard key (expected rgk.<site>.v<n>.<secret>; got %s). Passing every request through.", keyShape(key)))
+		}
+		return &Reguard{log: log}, nil
 	}
-	collector := opts.Collector
+
+	site := parsed.Site
+	secrets := []string{parsed.Secret}
+	previous, explicit := cfg.previousKey, cfg.previousKey != ""
+	if !explicit {
+		previous = os.Getenv("REGUARD_KEY_PREVIOUS")
+	}
+	if previous = sign.TrimJS(previous); previous != "" {
+		prev := parseSiteKey(previous)
+		switch {
+		case prev == nil || prev.Site == "" || prev.Site != site:
+			if explicit {
+				return nil, configErr("PreviousKey", CodeInvalidValue, "must be an earlier rgk."+site+".… key for the same site")
+			}
+			log.once("bad-previous", slog.LevelWarn, "REGUARD_KEY_PREVIOUS isn't an earlier key for site "+site+": ignored.")
+		case prev.Secret != parsed.Secret:
+			secrets = append(secrets, prev.Secret)
+		}
+	}
+	collector := cfg.collector
 	if collector == "" {
 		collector = os.Getenv("REGUARD_COLLECTOR")
 	}
@@ -291,73 +191,133 @@ func New(opts Options) *Reguard {
 	collector = strings.TrimSuffix(strings.TrimRight(collector, "/"), "/_s")
 
 	rg := &Reguard{
-		site:             parsed.Site,
+		enabled:          true,
+		log:              log,
+		site:             site,
 		key:              key,
 		secret:           parsed.Secret,
-		siteTag:          parsed.Site + "." + b64url(mac(parsed.Secret, "prefix:"+parsed.Site))[:16],
+		secrets:          secrets,
+		siteTag:          site + "." + b64url(mac(parsed.Secret, "prefix:"+site))[:16],
 		collector:        collector,
-		onError:          opts.OnError,
-		collect:          resolveCollectValue(opts.Collect.value(), warnOnce),
-		ignore:           opts.Ignore,
-		watchSessionless: !opts.NoWatchSessionless,
-		inject:           !opts.NoInject,
-		block:            newBlockConfig(opts.Block),
-		flushInterval:    opts.FlushInterval,
+		onError:          cfg.onError,
+		timeout:          cfg.timeout,
+		health:           newHealth(log, time.Now),
+		collect:          cfg.collect,
+		ignoreIf:         cfg.ignoreIf,
+		forward:          cfg.collect.Requests,
+		watchSessionless: cfg.watchSessionless,
+		inject:           cfg.inject,
+		block:            cfg.block,
+		clientIP:         cfg.clientIP,
+		platform:         envPlatform(),
+		flushInterval:    cfg.flushInterval,
+		dryInterval:      dryRunEvery,
 		grace:            map[string]*graceEntry{},
 		refresh:          map[string]*refreshEntry{},
 		cooling:          map[string]float64{},
 		pushed:           map[string]pushedEntry{},
+		crowd:            map[string]*crowdEntry{},
+		readsSince:       nowMs(),
+		dryCounts:        map[Reason]int{},
 	}
-	if rg.onError == nil {
-		rg.onError = func(error) {}
-	}
-	if rg.flushInterval <= 0 {
-		rg.flushInterval = 2 * time.Second
-	}
-	rg.client = proxyClient(opts.HTTPClient)
+	rg.client = proxyClient(cfg.httpClient)
 	rg.skipped = skipMatcher(rg.collect.Skip)
-	rg.forward = !opts.NoForward && rg.collect.Requests
-	rg.tag = []byte(scriptTag(rg.site, rg.collect, freshSeconds(rg.block)))
-	if rg.block != nil && rg.block.require != nil {
-		rg.required = skipMatcher(rg.block.require)
+	if len(cfg.ignore) > 0 {
+		rg.ignored = skipMatcher(cfg.ignore)
 	}
-	maps := opts.SourceMaps
-	if maps == "" {
-		maps = "allow"
-		if rg.block != nil {
-			maps = "deny"
+	b := rg.block
+	if b != nil {
+		if b.require != nil {
+			rg.required = skipMatcher(b.require)
+		}
+		if len(b.allow) > 0 {
+			rg.allowed = skipMatcher(b.allow)
+		}
+		if p := b.pace; p != nil {
+			rate := func(r PaceRate) *allowance { return newAllowance(float64(r.Burst), r.PerSecond/1000, 50_000) }
+			rg.paceDocs, rg.paceAPI, rg.paceMisses = rate(p.Documents), rate(p.API), rate(p.NotFound)
 		}
 	}
-	rg.denyMaps = maps == "deny"
-	if p := rgPace(rg); p != nil {
-		rate := func(r PaceRate) *allowance { return newAllowance(r.Burst, r.PerSecond/1000, 50_000) }
-		rg.paceDocs, rg.paceAPI, rg.paceMisses = rate(p.Documents), rate(p.API), rate(p.NotFound)
+	maps := cfg.sourceMaps
+	if maps == "" {
+		maps = SourceMapsAllow
+		if !b.allDry() {
+			maps = SourceMapsDeny // only while something is enforced
+		}
 	}
-	if rg.forward {
+	rg.denyMaps = maps == SourceMapsDeny
+	rg.tags = tagSettings{site: site, collect: rg.collect, fresh: freshSeconds(b), cookieDomain: cfg.cookieDomain}
+	dry := []string{}
+	if b != nil {
+		for _, r := range blockReasons {
+			if b.dryRun[r] {
+				dry = append(dry, string(r))
+			}
+		}
+	}
+	switch {
+	case b == nil:
+		rg.blocking = "off"
+	case len(dry) == len(blockReasons):
+		rg.blocking = "dry run"
+	case len(dry) > 0:
+		rg.blocking = "partial dry run"
+	default:
+		rg.blocking = "on"
+	}
+	if rg.forward || len(dry) > 0 {
 		rg.kick = make(chan struct{}, 1)
 		rg.stop = make(chan struct{})
 		rg.done = make(chan struct{})
-		go rg.loop()
+		go rg.loop(len(dry) > 0)
+	}
+	if log.debugging {
+		previousNote, dryNote, host, mapsNote := "", "", "", "allowed"
+		if len(secrets) > 1 {
+			previousNote = ", plus the previous key"
+		}
+		if len(dry) > 0 && len(dry) < len(blockReasons) {
+			dryNote = " (dry run: " + strings.Join(dry, ", ") + ")"
+		}
+		if rg.platform != "" {
+			host = " (host: " + rg.platform + ")"
+		}
+		if rg.denyMaps {
+			mapsNote = "denied"
+		}
+		log.debug(fmt.Sprintf("on for site %s (key v%d, fingerprint %s%s); collector %s; blocking %s%s; client address %s%s; source maps %s",
+			site, parsed.Version, keyFingerprint(parsed.Secret), previousNote, collector, rg.blocking, dryNote, rg.clientIP.describe(), host, mapsNote))
+	}
+	return rg, nil
+}
+
+// MustNew is New for options known to be right: it panics with the *ConfigError.
+func MustNew(opts Options) *Reguard {
+	rg, err := New(opts)
+	if err != nil {
+		panic(err)
 	}
 	return rg
 }
 
-func rgPace(rg *Reguard) *Pace {
-	if rg.block == nil {
-		return nil
-	}
-	return rg.block.pace
-}
-
-// proxyClient never follows redirects: the browser should see them.
+// proxyClient copies a custom client without its cookie jar (the visitor's cookies are never
+// Reguard's to keep) and never follows redirects (the browser should see them).
 func proxyClient(c *http.Client) *http.Client {
 	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	if c != nil {
 		cp := *c
+		cp.Jar = nil
 		cp.CheckRedirect = noRedirect
 		return &cp
 	}
 	return &http.Client{CheckRedirect: noRedirect}
+}
+
+// keyFingerprint is a short public fingerprint of a key's secret: safe to log, and the dashboard
+// shows the same one.
+func keyFingerprint(secret string) string {
+	sum := sha256.Sum256([]byte("reguard-key:" + secret))
+	return b64url(sum[:])[:8]
 }
 
 // Site is the site id read from the key ("" when no key is configured).
@@ -368,11 +328,69 @@ func (rg *Reguard) Site() string {
 	return rg.site
 }
 
-// Handler wraps next: Reguard's paths are served, pages get the tag, verdicts are verified onto
-// the request context, flagged visitors are answered (with Block) and requests are summarized.
+// Status is the middleware's state, for health endpoints.
+type Status struct {
+	// Enabled is false when no key is configured (everything passes through).
+	Enabled bool   `json:"enabled"`
+	Site    string `json:"site,omitempty"`
+	// KeyFingerprint is a short fingerprint of the key (the dashboard shows the same one), never
+	// the key.
+	KeyFingerprint string `json:"keyFingerprint,omitempty"`
+	// Collector is what the last summaries to Reguard saw, or HealthOff when summaries are off.
+	Collector HealthState `json:"collector"`
+	Since     time.Time   `json:"since"`
+	LastError string      `json:"lastError,omitempty"`
+	// FailOpen: Require routes aren't enforced right now (Reguard unreachable, key rejected, plan
+	// paused).
+	FailOpen bool `json:"failOpen"`
+	// Queued is how many summaries wait to be sent.
+	Queued int `json:"queued"`
+	// Blocking is "off", "on", "dry run" or "partial dry run".
+	Blocking string `json:"blocking"`
+}
+
+// Status reports whether Reguard is on and reachable.
+func (rg *Reguard) Status() Status {
+	if rg == nil || !rg.enabled {
+		return Status{Collector: HealthOff, Since: time.Now(), Blocking: "off"}
+	}
+	state, since, lastError := rg.health.snapshot()
+	if !rg.forward {
+		state = HealthOff
+	}
+	rg.mu.Lock()
+	queued := len(rg.queue)
+	rg.mu.Unlock()
+	return Status{
+		Enabled:        true,
+		Site:           rg.site,
+		KeyFingerprint: keyFingerprint(rg.secret),
+		Collector:      state,
+		Since:          since,
+		LastError:      lastError,
+		FailOpen:       rg.health.failOpen(),
+		Queued:         queued,
+		Blocking:       rg.blocking,
+	}
+}
+
+// ScriptTag is the script tag for this site, for pages that don't get it added (NoInject, pages
+// you render yourself). A nonce is added when it looks like one ("" for none); pages whose
+// Content-Security-Policy allows scripts by nonce get it added automatically. Empty when no key
+// is configured.
+func (rg *Reguard) ScriptTag(nonce string) template.HTML {
+	if rg == nil || !rg.enabled {
+		return ""
+	}
+	return template.HTML(renderScriptTag(rg.tags, nonce)) // every attribute is escaped
+}
+
+// Handler wraps next: Reguard's paths are served, pages get the tag, the verdict is put on every
+// request's context, flagged visitors are answered (with Block) and requests are summarized.
+// Without a key it only puts a nil verdict on the context.
 func (rg *Reguard) Handler(next http.Handler) http.Handler {
-	if rg == nil || rg.site == "" {
-		return next
+	if rg == nil || !rg.enabled {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { next.ServeHTTP(w, withState(r, nil, nil)) })
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { rg.serve(w, r, next) })
 }
@@ -382,15 +400,13 @@ func (rg *Reguard) Middleware(next http.Handler) http.Handler { return rg.Handle
 
 func nowMs() int64 { return time.Now().UnixMilli() }
 
-// requestTarget is the path and query as the client sent them (like Node's req.originalUrl).
+// requestTarget is the request target as the client sent it (RequestURI).
 func requestTarget(r *http.Request) string {
-	if u := r.RequestURI; strings.HasPrefix(u, "/") {
-		return u
+	if r.RequestURI != "" {
+		return r.RequestURI
 	}
 	return r.URL.RequestURI()
 }
-
-func isReguardPath(path string) bool { return path == "/_s" || strings.HasPrefix(path, "/_s/") }
 
 // header returns a request header's values joined with ", ", and whether it was sent at all.
 func header(r *http.Request, name string) (string, bool) {
@@ -407,21 +423,6 @@ func headerValue(r *http.Request, name string) string {
 }
 
 func cookieHeader(r *http.Request) string { return strings.Join(r.Header.Values("Cookie"), "; ") }
-
-// addressOf is the visitor's address as your server sees it: the first X-Forwarded-For entry,
-// else the connection's peer.
-func addressOf(r *http.Request) string {
-	if xff, ok := header(r, "x-forwarded-for"); ok {
-		if first := strings.TrimSpace(strings.SplitN(xff, ",", 2)[0]); first != "" {
-			return first
-		}
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
-}
 
 // visitorHash is a keyed hash of the visitor's address (never the address itself).
 func visitorHash(secret, address string) string {
@@ -440,45 +441,13 @@ func visitorHeader(secret, address, addresses string) string {
 
 func (rg *Reguard) hash16(s string) string { return b64url(mac(rg.secret, s))[:16] }
 
-var siteCharsRe = regexp.MustCompile(`[^\w.-]`)
-
-// scriptTag is the tag added to pages: the site, data choices that differ from the defaults and,
-// with Require, how often (seconds) the page must refresh its verdict while it calls your API.
-func scriptTag(site string, c collectSettings, fresh int) string {
-	var b strings.Builder
-	b.WriteString(`<script async src="/_s/sdk.js" data-site="`)
-	b.WriteString(siteCharsRe.ReplaceAllString(site, ""))
-	b.WriteString(`"`)
-	attrs := collectAttributes(c)
-	if fresh > 0 {
-		attrs = append(attrs, attr{"data-fresh", strconv.Itoa(fresh)})
-	}
-	for _, a := range attrs {
-		fmt.Fprintf(&b, ` %s="%s"`, a.name, escapeAttr(a.value))
-	}
-	b.WriteString(`></script>`)
-	return b.String()
-}
-
-func escapeAttr(v string) string {
-	return strings.NewReplacer("&", "&amp;", `"`, "&quot;", "<", "&lt;", ">", "&gt;").Replace(v)
-}
-
-// wantsPage: a page load gets the short HTML page; anything else gets JSON.
-func wantsPage(r *http.Request) bool {
-	if headerValue(r, "sec-fetch-dest") == "document" {
-		return true
-	}
-	return strings.Contains(asciiLower(headerValue(r, "accept")), "text/html")
-}
-
 // secureRequest: whether the browser reached this site securely (HTTPS or loopback); nil when
 // nothing says.
 func secureRequest(r *http.Request) *bool {
 	t, f := true, false
 	proto := ""
 	if p, ok := header(r, "x-forwarded-proto"); ok {
-		proto = strings.ToLower(strings.TrimSpace(strings.SplitN(p, ",", 2)[0]))
+		proto = strings.ToLower(sign.TrimJS(strings.SplitN(p, ",", 2)[0]))
 	}
 	if proto == "https" || r.TLS != nil {
 		return &t
@@ -508,41 +477,80 @@ func isDigits(s string) bool {
 	return true
 }
 
-const (
-	blockRetryAfter = "120"
-	paceRetryAfter  = "2"
-	blockHTML       = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Please slow down</title></head>` +
-		"<body><h1>Please slow down</h1><p>This browser looks like it is being driven by an automated tool. Try again in a few minutes.</p></body></html>"
-	blockJSON = `{"error":"Too many automated requests from this browser. Try again in a few minutes."}`
-	paceText  = "Too many requests. Slow down and try again in a moment."
-	paceJSON  = `{"error":"Too many requests. Slow down and try again in a moment."}`
-)
+// resolve is the visitor's address (see Options.ClientIP), worked out once per request.
+func (rg *Reguard) resolve(r *http.Request) resolvedAddress {
+	req := addressRequest{peer: peerOf(r), header: func(n string) (string, bool) { return header(r, n) }}
+	if fn := rg.clientIP.fn; fn != nil {
+		custom := ""
+		func() {
+			defer func() {
+				if e := recover(); e != nil {
+					rg.log.once("clientIp-panicked", slog.LevelWarn, fmt.Sprintf("ClientIP.Func panicked (%v): using the connecting address", e))
+				}
+			}()
+			custom = fn(r)
+		}()
+		if ip := normalizeIP(custom); ip != "" {
+			return resolvedAddress{address: ip, internal: !isPublicIP(ip), via: "custom"}
+		}
+		return resolveClientAddress(req, clientIPConfig{mode: ClientIPSocket}, "")
+	}
+	return resolveClientAddress(req, rg.clientIP, rg.platform)
+}
+
+// safeIf calls a predicate of yours; a panic counts as false (and is logged once).
+func (rg *Reguard) safeIf(fn func(*http.Request) bool, r *http.Request, name string) (out bool) {
+	if fn == nil {
+		return false
+	}
+	defer func() {
+		if e := recover(); e != nil {
+			rg.log.once(name+"-panicked", slog.LevelWarn, fmt.Sprintf("%s panicked (%v): treated as false", name, e))
+			out = false
+		}
+	}()
+	return fn(r)
+}
 
 // serve is the middleware's request path, in the same order as the Node SDK's reguard().
 func (rg *Reguard) serve(w http.ResponseWriter, r *http.Request, next http.Handler) {
 	target := requestTarget(r)
-	path := pathOf(target)
-	if isReguardPath(path) {
-		rg.proxy(w, r, target)
+	p := canonicalPath(target)
+	addr := rg.resolve(r) // before anything that signs the visitor's keyed hash
+	if isReguardPath(p.decoded) {
+		rg.proxy(w, r, p, target, addr)
 		return
 	}
-	rw, r2, handled := rg.before(w, r, target, path)
+	rw, r2, handled := rg.before(w, r, target, p, addr)
 	if rw == nil {
-		next.ServeHTTP(w, r) // our own code failed: serve the request untouched
+		next.ServeHTTP(w, withState(r, nil, nil)) // our own code failed: serve the request untouched
 		return
 	}
 	if !handled {
-		next.ServeHTTP(rw, r2)
+		rg.run(next, rw, r2)
 	}
 	rg.after(rw)
 }
 
+// run calls your handler. If it panics, the summary is recorded with a 500 and the panic goes on,
+// untouched, to net/http (nothing more is written to the response).
+func (rg *Reguard) run(next http.Handler, rw *responseWriter, r *http.Request) {
+	finished := false
+	defer func() {
+		if !finished {
+			rg.recordPanic(rw)
+		}
+	}()
+	next.ServeHTTP(rw, r)
+	finished = true
+}
+
 // before runs everything that happens ahead of your handler. handled: the response was answered
 // here (source map, pace, block). A nil writer means something of ours failed.
-func (rg *Reguard) before(w http.ResponseWriter, r *http.Request, target, path string) (rw *responseWriter, out *http.Request, handled bool) {
+func (rg *Reguard) before(w http.ResponseWriter, r *http.Request, target string, p canonical, addr resolvedAddress) (rw *responseWriter, out *http.Request, handled bool) {
 	defer func() {
-		if p := recover(); p != nil {
-			rg.onError(fmt.Errorf("reguard: %v", p))
+		if e := recover(); e != nil {
+			rg.onError(fmt.Errorf("reguard: %v", e))
 			if rw != nil && rw.wroteHeader {
 				out, handled = r, true // a response was already started: let it finish
 				return
@@ -550,153 +558,313 @@ func (rg *Reguard) before(w http.ResponseWriter, r *http.Request, target, path s
 			rw, out, handled = nil, r, false
 		}
 	}()
-	rw = &responseWriter{w: w, rg: rg, req: r, target: target, started: nowMs()}
-	rw.track = rg.forward && !strings.HasPrefix(path, "/_s/") && !rg.skipped(path) && (rg.ignore == nil || !rg.ignore(path))
+	rw = &responseWriter{w: w, rg: rg, req: r, target: target, started: nowMs(), addr: addr}
+	rg.watchCrowd(r, addr)
+	rw.track = rg.tracks(r, p)
 	if rw.track {
 		rw.captureBody()
 	}
 	if rg.denyMaps {
-		if strings.HasSuffix(asciiLower(path), ".map") {
+		if isSourceMapPath(p) {
 			rw.Header().Set("Cache-Control", "no-store")
 			rw.WriteHeader(http.StatusNotFound)
 			return rw, r, true
 		}
 		rw.stripMaps = true
 	}
-	if kind := rg.paceOf(rw, r, path); kind != "" {
-		rw.pace = kind
-		rw.answer(http.StatusTooManyRequests, paceRetryAfter, wantsPage(r), "text/plain; charset=utf-8", paceText, paceJSON)
-		return rw, r, true
-	}
-	// Pages the site keeps out of Reguard get no tag (and no summaries). Blocking still applies there.
-	rw.injectWanted = rg.inject && !rg.skipped(path)
-	v := rg.readVerdict(cookieHeader(r))
-	r = r.WithContext(context.WithValue(r.Context(), contextKey{}, v))
-	rw.req = r
-	if b := rg.block; b != nil {
-		if rg.denied(rw, r, path, v) {
-			rw.injectWanted = false
-			rw.answer(b.status, blockRetryAfter, wantsPage(r), "text/html; charset=utf-8", blockHTML, blockJSON)
-			return rw, r, true
+	b := rg.block
+	exempt := b == nil || rg.exempt(r, p)
+	var decision *Decision
+	if b != nil && !exempt {
+		if kind := rg.paceOf(rw, r, p, addr); kind != "" {
+			d := rg.decide(ReasonPace, p, nil, kind, addr)
+			if rg.act(rw, r, d) {
+				return rw, r, true
+			}
+			decision = d
 		}
 	}
-	return rw, r, false
+	// Pages the site keeps out of Reguard get no tag (and no summaries). Blocking still applies
+	// there, from the verdict the visitor earned elsewhere.
+	rw.injectWanted = rg.inject && !matchesEither(rg.skipped, p)
+	browser := rg.readVerdict(cookieHeader(r))
+	pushed := rg.pushedFor(r, browser != nil, addr)
+	v := mergeVerdicts(browser, pushed)
+	// A dry-run decision earlier in this request (pace) never stops an enforced one here.
+	if b != nil && !exempt {
+		var reason Reason
+		switch {
+		case browser.Flagged(b.labels, b.minStage):
+			reason = ReasonFlagged
+		case pushed.Flagged(b.labels, b.minStage):
+			reason = ReasonFlaggedServer
+		}
+		now := float64(nowMs())
+		fresh := browser != nil && now-(float64(browser.Exp)-verdictTTL) <= b.maxAgeMs
+		visitor := rg.visitorOf(addr)
+		if rg.required != nil && fresh {
+			rg.mu.Lock()
+			if g := rg.grace[visitor]; g != nil {
+				g.pages = 0 // the script is alive on this visitor's pages
+			}
+			rg.mu.Unlock()
+		}
+		if reason == "" && rg.required != nil && matchesEither(rg.required, p) && !fresh && !isPreflight(r) {
+			if rg.health.failOpen() {
+				state, _, _ := rg.health.snapshot()
+				rg.log.debug(fmt.Sprintf("require not enforced for %s: Reguard is %s", p.decoded, state))
+			} else if !rg.requireAllows(browser, visitor, now) {
+				reason = ReasonRequire
+			}
+		}
+		if reason != "" {
+			d := rg.decide(reason, p, v, "", addr)
+			// One decision per request: an enforced one answers (and replaces a dry-run one in the
+			// summary); a second dry run keeps the first, without acting or calling OnBlock again.
+			if !d.DryRun || decision == nil {
+				if !d.DryRun {
+					rw.injectWanted = false
+				}
+				r2 := withState(r, v, decision)
+				rw.req = r2
+				if rg.act(rw, r2, d) {
+					return rw, r2, true
+				}
+				decision = d
+			}
+		}
+		if rg.required != nil && !matchesEither(rg.required, p) && r.Method != http.MethodHead && wantsPage(r) && visitor != "" {
+			rw.onHeaders = append(rw.onHeaders, rg.openGrace(visitor, fresh))
+		}
+	}
+	out = withState(r, v, decision)
+	rw.req = out
+	return rw, out, false
 }
 
-// denied applies Block: flagged verdicts, the collector's pushed flags, and Require's fresh-verdict
-// rule with its grace and refresh allowances. It also arms the grace a served page opens.
-func (rg *Reguard) denied(rw *responseWriter, r *http.Request, path string, v *Verdict) bool {
-	b := rg.block
-	deny := v.Flagged(b.labels, b.minStage) || rg.pushedFor(r, v != nil).Flagged(b.labels, b.minStage)
-	now := float64(nowMs())
-	fresh := v != nil && now-(float64(v.Exp)-verdictTTL) <= b.maxAgeMs
-	if rg.required == nil {
-		return deny
+// tracks: this request gets a summary.
+func (rg *Reguard) tracks(r *http.Request, p canonical) bool {
+	if !rg.forward || isReguardPath(p.decoded) || strings.HasPrefix(p.raw, "/_s/") || matchesEither(rg.skipped, p) {
+		return false
 	}
-	visitor := rg.visitorOf(r)
-	rg.mu.Lock()
-	if fresh {
-		if g := rg.grace[visitor]; g != nil && visitor != "" {
-			g.pages = 0 // the script is alive on this visitor's pages
-		}
+	if rg.ignored != nil && matchesEither(rg.ignored, p) {
+		return false
 	}
-	if !deny && rg.required(path) && !fresh {
-		// A verified verdict that has aged (an open page back from idle; its script refreshes as the
-		// page calls): a few calls, once per verdict. A lifted cookie gets these once.
-		var re *refreshEntry
-		if v != nil {
-			k := v.Sid + ":" + strconv.FormatInt(v.Exp, 10)
-			re = rg.refresh[k]
-			if re == nil {
-				re = &refreshEntry{until: now + b.refreshMs, left: b.refreshRequests}
-				rg.refresh[k] = re
-				if len(rg.refresh) > 50_000 {
-					for key, x := range rg.refresh {
-						if x.until < now {
-							delete(rg.refresh, key)
-						}
-					}
-				}
-			}
-		}
-		if re != nil && now <= re.until && re.left > 0 {
-			re.left--
-		} else {
-			var g *graceEntry
-			if visitor != "" {
-				g = rg.grace[visitor]
-			}
-			if g != nil && now-g.at <= b.graceMs && g.left > 0 {
-				g.left--
-			} else {
-				deny = true
-			}
-		}
-	}
-	rg.mu.Unlock()
-	if deny {
+	return !rg.safeIf(rg.ignoreIf, r, "IgnoreIf")
+}
+
+// exempt: Block.Allow (both forms of the path must match) or Block.AllowIf.
+func (rg *Reguard) exempt(r *http.Request, p canonical) bool {
+	if rg.allowed != nil && matchesBoth(rg.allowed, p) {
 		return true
 	}
-	if !rg.required(path) && r.Method != http.MethodHead && wantsPage(r) && visitor != "" {
-		// Only a page actually served (an HTML answer, which carries the tag) opens a grace and counts
-		// as a page: a redirect loads no script, so it does neither.
-		rw.onHeaders = func(status int, contentType string) {
-			if !htmlTypeRe.MatchString(asciiLower(contentType)) || (status >= 300 && status < 400) || status == http.StatusNoContent {
-				return
-			}
-			at := float64(nowMs())
-			rg.mu.Lock()
-			defer rg.mu.Unlock()
-			g := rg.grace[visitor]
-			if g == nil {
-				g = &graceEntry{}
-				rg.grace[visitor] = g
-			}
-			if fresh {
-				g.pages = 0
-			} else {
-				g.pages++
-			}
-			g.at = at
-			g.left = 0
-			if g.pages <= b.gracePages {
-				g.left = b.graceRequests
-			}
-			if len(rg.grace) > 50_000 {
-				for key, x := range rg.grace {
-					if at-x.at > 10*60_000 {
-						delete(rg.grace, key)
+	return rg.safeIf(rg.block.allowIf, r, "Block.AllowIf")
+}
+
+func (rg *Reguard) decide(reason Reason, p canonical, v *Verdict, kind PaceKind, addr resolvedAddress) *Decision {
+	b := rg.block
+	d := &Decision{Reason: reason, DryRun: b.dryRun[reason], Status: http.StatusTooManyRequests, RetryAfter: retryAfter[reason], Pace: kind, Claims: []Claim{}, Verdict: v, Path: p.decoded, ClientIP: addr.address}
+	if reason == ReasonFlagged || reason == ReasonFlaggedServer {
+		d.Status = b.status
+		if v != nil {
+			d.Claims = v.Claims
+		}
+	}
+	return d
+}
+
+// act reports a decision and answers for the app unless it's a dry run. True when Reguard
+// answered.
+func (rg *Reguard) act(rw *responseWriter, r *http.Request, d *Decision) bool {
+	rw.decision = d
+	if d.Reason == ReasonPace && d.Pace != "" {
+		rw.pace = d.Pace
+	}
+	if f := rg.block.onBlock; f != nil {
+		func() {
+			defer func() {
+				if e := recover(); e != nil {
+					rg.log.once("onBlock-panicked", slog.LevelWarn, fmt.Sprintf("Block.OnBlock panicked: %v", e))
+				}
+			}()
+			f(d, r)
+		}()
+	}
+	if rg.log.debugging {
+		verb, pace := "blocked", ""
+		if d.DryRun {
+			verb = "would block"
+		}
+		if d.Pace != "" {
+			pace = " (" + string(d.Pace) + ")"
+		}
+		rg.log.debug(fmt.Sprintf("%s %s %s: %s%s from %s", verb, r.Method, d.Path, d.Reason, pace, d.ClientIP))
+	}
+	if d.DryRun {
+		rg.mu.Lock()
+		rg.dryCounts[d.Reason]++
+		rg.mu.Unlock()
+		return false
+	}
+	rg.answer(rw, r, d)
+	return true
+}
+
+// answer sends Block.Respond's answer, or the default one when there is none, it panics or it
+// doesn't answer.
+func (rg *Reguard) answer(rw *responseWriter, r *http.Request, d *Decision) {
+	if respond := rg.block.respond; respond != nil {
+		panicked := false
+		func() {
+			defer func() {
+				if e := recover(); e != nil {
+					panicked = true
+					rg.log.once("respond-panicked", slog.LevelError, fmt.Sprintf("Block.Respond panicked (%v): sent the default answer instead", e))
+				}
+			}()
+			respond(rw, r, d)
+		}()
+		if rw.wroteHeader || rw.hijacked {
+			return
+		}
+		if !panicked {
+			rg.log.once("respond-silent", slog.LevelWarn, "Block.Respond didn't answer the request: sent the default answer")
+		}
+	}
+	DefaultBlockResponse(rw, r, d)
+}
+
+// requireAllows spends a refresh or grace allowance on a Require request without a fresh verdict;
+// false when there is none left.
+func (rg *Reguard) requireAllows(browser *Verdict, visitor string, now float64) bool {
+	b := rg.block
+	rg.mu.Lock()
+	defer rg.mu.Unlock()
+	// A verified verdict that has aged (an open page back from idle; its script refreshes as the
+	// page calls): a few calls, once per verdict. A lifted cookie gets these once.
+	var re *refreshEntry
+	if browser != nil {
+		k := browser.Sid + ":" + strconv.FormatInt(browser.Exp, 10)
+		if re = rg.refresh[k]; re == nil {
+			re = &refreshEntry{until: now + b.refreshMs, left: b.refreshRequests}
+			rg.refresh[k] = re
+			if len(rg.refresh) > 50_000 {
+				for key, x := range rg.refresh {
+					if x.until < now {
+						delete(rg.refresh, key)
 					}
 				}
 			}
 		}
+	}
+	if re != nil && now <= re.until && re.left > 0 {
+		re.left--
+		return true
+	}
+	if g := rg.grace[visitor]; visitor != "" && g != nil && now-g.at <= b.graceMs && g.left > 0 {
+		g.left--
+		return true
 	}
 	return false
 }
 
-func (rg *Reguard) visitorOf(r *http.Request) string {
+// openGrace is what a page served to this visitor does once its headers go out: only a page
+// actually served (an HTML answer, which carries the tag) opens a grace and counts as a page; a
+// redirect loads no script, so it does neither.
+func (rg *Reguard) openGrace(visitor string, fresh bool) func(int, string) {
+	b := rg.block
+	return func(status int, contentType string) {
+		if !htmlTypeRe.MatchString(asciiLower(contentType)) || (status >= 300 && status < 400) || status == http.StatusNoContent {
+			return
+		}
+		at := float64(nowMs())
+		rg.mu.Lock()
+		defer rg.mu.Unlock()
+		g := rg.grace[visitor]
+		if g == nil {
+			g = &graceEntry{}
+			rg.grace[visitor] = g
+		}
+		if fresh {
+			g.pages = 0
+		} else {
+			g.pages++
+		}
+		g.at = at
+		g.left = 0
+		if g.pages <= b.gracePages {
+			g.left = b.graceRequests
+		}
+		if len(rg.grace) > 50_000 {
+			for key, x := range rg.grace {
+				if at-x.at > 10*60_000 {
+					delete(rg.grace, key)
+				}
+			}
+		}
+	}
+}
+
+// visitorOf keys grace by the visitor's keyed hash (none with Collect.Addresses "off").
+func (rg *Reguard) visitorOf(a resolvedAddress) string {
 	if rg.collect.Addresses == "off" {
 		return ""
 	}
-	return visitorHash(rg.secret, addressOf(r))
+	return visitorHash(rg.secret, a.address)
+}
+
+// watchCrowd: one address carrying many different browser sessions means a proxy's address is
+// being read instead of the visitors'; pace and visitor flags would then hit everyone behind it.
+func (rg *Reguard) watchCrowd(r *http.Request, a resolvedAddress) {
+	if a.internal || a.address == "" {
+		return
+	}
+	sid, _ := cookieValue(cookieHeader(r), sessionCookie)
+	if sid == "" {
+		return
+	}
+	now := nowMs()
+	rg.mu.Lock()
+	if rg.crowdWarned {
+		rg.mu.Unlock()
+		return
+	}
+	c := rg.crowd[a.address]
+	if c == nil || now-c.since > 10*60_000 {
+		if len(rg.crowd) > 10_000 {
+			rg.crowd = map[string]*crowdEntry{}
+		}
+		c = &crowdEntry{sids: map[string]bool{}, since: now}
+		rg.crowd[a.address] = c
+	}
+	c.sids[sid] = true
+	warn := len(c.sids) >= 200
+	if warn {
+		rg.crowdWarned = true
+		rg.crowd = nil
+	}
+	rg.mu.Unlock()
+	if warn {
+		rg.log.warn(fmt.Sprintf("200 different browser sessions came from one address (%s, read from %s) within 10 minutes. Reguard is probably reading a proxy's address instead of your visitors': set ClientIP (reguard.site/docs/production/#visitor-addresses).", a.address, a.via))
+	}
 }
 
 // paceOf reports whether this request is over pace (and which limit), counting it if not.
-func (rg *Reguard) paceOf(rw *responseWriter, r *http.Request, path string) string {
-	p := rgPace(rg)
-	if p == nil {
-		return ""
+func (rg *Reguard) paceOf(rw *responseWriter, r *http.Request, p canonical, a resolvedAddress) PaceKind {
+	pace := rg.block.pace
+	if pace == nil || a.internal {
+		return "" // your own servers are never paced
 	}
 	now := float64(nowMs())
-	// Browsers send Sec-Fetch-* on everything: they are never paced by address, so people behind one
-	// office or carrier address are never slowed.
+	// Browsers send Sec-Fetch-* on everything: they are never paced by address, so people behind
+	// one office or carrier address are never slowed.
 	_, browser := header(r, "sec-fetch-dest")
 	var tool *toolMatch
 	if !browser {
 		tool = toolOf(headerValue(r, "user-agent"))
 	}
 	if !browser && !(tool != nil && benignFamilies[tool.Family]) {
-		key := "v:" + visitorHash(rg.secret, addressOf(r))
+		key := "v:" + visitorHash(rg.secret, a.address)
 		rw.afterFinish = append(rw.afterFinish, func(status int) {
 			if status != 404 && status != 405 && status != 410 {
 				return
@@ -705,7 +873,7 @@ func (rg *Reguard) paceOf(rw *responseWriter, r *http.Request, path string) stri
 			rg.mu.Lock()
 			defer rg.mu.Unlock()
 			if !rg.paceMisses.take(key, at) {
-				rg.cooling[key] = at + 1000/p.NotFound.PerSecond
+				rg.cooling[key] = at + 1000/pace.NotFound.PerSecond
 				if len(rg.cooling) > 50_000 {
 					for k, until := range rg.cooling {
 						if until < at {
@@ -717,48 +885,91 @@ func (rg *Reguard) paceOf(rw *responseWriter, r *http.Request, path string) stri
 		})
 		rg.mu.Lock()
 		cooling := rg.cooling[key] > now
-		docOver := !cooling && (r.Method == http.MethodGet || r.Method == http.MethodHead) && requestKind(path, false) == "document" &&
-			!isSpeculative(func(n string) (string, bool) { return header(r, n) }) && !rg.paceDocs.take(key, now)
 		rg.mu.Unlock()
 		if cooling {
-			return "notfound"
+			return PaceNotFound
 		}
-		if docOver {
-			return "document"
+		get := func(n string) (string, bool) { return header(r, n) }
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && requestKind(p.decoded, false) == "document" && !isSpeculative(get) {
+			// Refused when the bucket is empty; a token is taken only once the answer turns out to be
+			// a page (HTML, not a redirect or 204), so JSON APIs and SSR calls never use it up.
+			rg.mu.Lock()
+			has := rg.paceDocs.has(key, now)
+			rg.mu.Unlock()
+			if !has {
+				return PaceDocument
+			}
+			rw.onHeaders = append(rw.onHeaders, func(status int, contentType string) {
+				if htmlTypeRe.MatchString(asciiLower(contentType)) && !(status >= 300 && status < 400) && status != http.StatusNoContent {
+					rg.mu.Lock()
+					rg.paceDocs.take(key, float64(nowMs()))
+					rg.mu.Unlock()
+				}
+			})
 		}
 	}
-	if rg.required != nil && rg.required(path) {
+	if rg.required != nil && matchesEither(rg.required, p) {
 		k := ""
 		if sid, _ := cookieValue(cookieHeader(r), sessionCookie); sid != "" {
 			k = "s:" + sid
 		} else {
-			k = "v:" + visitorHash(rg.secret, addressOf(r))
+			k = "v:" + visitorHash(rg.secret, a.address)
 		}
 		rg.mu.Lock()
 		ok := rg.paceAPI.take(k, now)
 		rg.mu.Unlock()
 		if !ok {
-			return "api"
+			return PaceAPI
 		}
 	}
 	return ""
 }
 
-// readVerdict verifies the visitor's verdict from the Cookie header; nil when absent, forged,
-// expired or another session's.
+// readVerdict verifies the visitor's verdict from the Cookie header with the key, then the
+// previous key; nil when absent, forged, expired or another session's.
 func (rg *Reguard) readVerdict(cookies string) *Verdict {
-	token, _ := cookieValue(cookies, verdictCookie)
-	if token == "" {
-		return nil
+	if token, _ := cookieValue(cookies, verdictCookie); token != "" {
+		sid, hasSid := cookieValue(cookies, sessionCookie)
+		now := nowMs()
+		for _, s := range rg.secrets {
+			if v := verifyVerdict(s, token, rg.site, sid, hasSid, now); v != nil {
+				v.Source = SourceBrowser
+				return v
+			}
+		}
 	}
-	sid, hasSid := cookieValue(cookies, sessionCookie)
-	return verifyVerdict(rg.secret, token, rg.site, sid, hasSid, nowMs())
+	if strings.Contains(cookies, "_sv=") {
+		rg.watchSignatures(cookies)
+	}
+	return nil
+}
+
+// watchSignatures: when most verdicts that look current fail their signature, the key is wrong
+// for this site or was rotated. Said once.
+func (rg *Reguard) watchSignatures(cookies string) {
+	now := nowMs()
+	current := looksCurrent(rg.site, cookies, now)
+	rg.mu.Lock()
+	if now-rg.readsSince > 10*60_000 {
+		rg.reads, rg.badSignatures, rg.readsSince = 0, 0, now
+	}
+	rg.reads++
+	warn := false
+	if current {
+		rg.badSignatures++
+		warn = rg.badSignatures >= 20 && rg.badSignatures*2 > rg.reads
+	}
+	rg.mu.Unlock()
+	if warn {
+		rg.log.once("bad-signatures", slog.LevelError, "most visitors' verdicts carry a signature this key doesn't match: REGUARD_KEY is wrong for this site or was rotated. Set the current key; during a rotation, set the old one as PreviousKey (REGUARD_KEY_PREVIOUS).")
+	}
 }
 
 // pushedFor is what the collector last said about this request's session or visitor; nil when
 // nothing is flagged. Visitor flags are keyed by the address, which offices and carriers share:
-// they only apply to requests without a verified verdict, never to a person's live session.
-func (rg *Reguard) pushedFor(r *http.Request, verified bool) *Verdict {
+// they only apply to requests without a verified verdict from a public address, never to a
+// person's live session or your own servers.
+func (rg *Reguard) pushedFor(r *http.Request, verified bool, a resolvedAddress) *Verdict {
 	rg.mu.Lock()
 	empty := len(rg.pushed) == 0
 	rg.mu.Unlock()
@@ -766,16 +977,12 @@ func (rg *Reguard) pushedFor(r *http.Request, verified bool) *Verdict {
 		return nil
 	}
 	sid, _ := cookieValue(cookieHeader(r), sessionCookie)
-	address := ""
-	if rg.collect.Addresses != "off" && !verified {
-		address = addressOf(r)
-	}
-	keys := []string{}
+	var keys []string
 	if sid != "" {
 		keys = append(keys, "s:"+sid)
 	}
-	if address != "" {
-		keys = append(keys, "v:"+visitorHash(rg.secret, address))
+	if rg.collect.Addresses != "off" && !verified && !a.internal && a.address != "" {
+		keys = append(keys, "v:"+visitorHash(rg.secret, a.address))
 	}
 	now := nowMs()
 	var claims []Claim
@@ -789,14 +996,14 @@ func (rg *Reguard) pushedFor(r *http.Request, verified bool) *Verdict {
 	if len(claims) == 0 {
 		return nil
 	}
-	return pushedVerdict(sid, rg.site, claims)
+	return pushedVerdict(sid, rg.site, claims, now)
 }
 
 // after runs once your handler has returned: the rest of the page goes out, then the summary.
 func (rg *Reguard) after(rw *responseWriter) {
 	defer func() {
-		if p := recover(); p != nil {
-			rg.onError(fmt.Errorf("reguard: %v", p))
+		if e := recover(); e != nil {
+			rg.onError(fmt.Errorf("reguard: %v", e))
 		}
 	}()
 	if rw.hijacked {
@@ -810,6 +1017,20 @@ func (rg *Reguard) after(rw *responseWriter) {
 		f(rw.status)
 	}
 	if rw.track {
-		rg.record(rw)
+		rg.record(rw, rw.status)
 	}
+}
+
+// recordPanic records the summary of a request whose handler panicked, as a 500.
+func (rg *Reguard) recordPanic(rw *responseWriter) {
+	defer func() {
+		// Catches only a panic of our own here; the handler's goes on.
+		if e := recover(); e != nil {
+			rg.onError(fmt.Errorf("reguard: %v", e))
+		}
+	}()
+	if rw.hijacked || !rw.track {
+		return
+	}
+	rg.record(rw, http.StatusInternalServerError)
 }

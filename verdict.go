@@ -3,14 +3,12 @@ package reguard
 import (
 	"context"
 	"crypto/hmac"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
-	"regexp"
-	"strconv"
 	"strings"
-	"time"
+
+	"reguard.site/reguard/internal/sign"
 )
 
 // Cookies the browser script keeps on your domain: the page session and its signed verdict.
@@ -20,21 +18,60 @@ const (
 )
 
 // verdictTTL is how long the collector signs verdicts for, in milliseconds.
-const verdictTTL = 10 * 60_000
+const verdictTTL = sign.VerdictTTL
+
+// Stage is how far a claim's rule is validated.
+type Stage string
+
+// The stages, lowest first.
+const (
+	// StageCandidate: a rule still on trial (not yet validated to a precision floor).
+	StageCandidate Stage = "candidate"
+	// StageAlert: validated for review.
+	StageAlert Stage = "alert"
+	// StageEnforce: validated for restriction.
+	StageEnforce Stage = "enforce"
+)
+
+var stages = []Stage{StageCandidate, StageAlert, StageEnforce}
+
+var stageRank = map[Stage]int{StageCandidate: 0, StageAlert: 1, StageEnforce: 2}
+
+// Label is what a visit was doing.
+type Label string
+
+// The labels.
+const (
+	LabelREA                    Label = "rea"
+	LabelAutomatedExploration   Label = "automated_exploration"
+	LabelUnauthorizedExtraction Label = "unauthorized_extraction"
+)
+
+var labels = []Label{LabelREA, LabelAutomatedExploration, LabelUnauthorizedExtraction}
 
 // Claim is one conclusion Reguard reached about a visit.
 type Claim struct {
 	// Rule is the claim's rule id, e.g. "extraction.claim.injected_api_collection".
-	Rule string `json:"rule"`
-	// Label is what the visit was doing, e.g. "unauthorized_extraction" or "automated_exploration".
-	Label string `json:"label"`
-	// Stage is "candidate" (not yet validated), "alert" (validated for review) or "enforce"
-	// (validated for restriction).
-	Stage string `json:"stage"`
+	Rule  string `json:"rule"`
+	Label Label  `json:"label"`
+	Stage Stage  `json:"stage"`
 }
 
+// VerdictSource is where a verdict's claims came from.
+type VerdictSource string
+
+// The verdict sources.
+const (
+	// SourceBrowser: the visitor's browser (a signed cookie).
+	SourceBrowser VerdictSource = "browser"
+	// SourceServer: claims Reguard pushed to your server in reply to its summaries only.
+	SourceServer VerdictSource = "server"
+	// SourceBoth: the browser's verdict with pushed claims added.
+	SourceBoth VerdictSource = "both"
+)
+
 // Verdict is what Reguard concluded about the visitor's page session, signed with your site key
-// and verified on your server. Read it with FromRequest.
+// and verified on your server (or pushed to it). Read it with FromRequest.
 type Verdict struct {
 	V       int     `json:"v"`
 	Sid     string  `json:"sid"`
@@ -43,24 +80,18 @@ type Verdict struct {
 	Claims  []Claim `json:"claims"`
 	// Exp is when the signature expires, in Unix milliseconds.
 	Exp int64 `json:"exp"`
+	// Source is where the claims came from.
+	Source VerdictSource `json:"source,omitempty"`
 }
 
-var stageRank = map[string]int{"candidate": 0, "alert": 1, "enforce": 2}
-
-// Flagged reports whether the verdict carries a claim for one of labels (none: any label) at
-// minStage or above ("" means "candidate", which includes claims not yet validated). It is safe to
-// call on a nil Verdict, which is never flagged.
-func (v *Verdict) Flagged(labels []string, minStage string) bool {
+// Flagged reports whether the verdict carries a claim for one of labels (empty: any label) at
+// minStage or above ("" means StageCandidate, which includes rules still on trial; a stage it
+// doesn't know ranks lowest). It is safe to call on a nil Verdict, which is never flagged.
+func (v *Verdict) Flagged(labels []Label, minStage Stage) bool {
 	if v == nil {
 		return false
 	}
-	if minStage == "" {
-		minStage = "candidate"
-	}
-	least, ok := stageRank[minStage]
-	if !ok {
-		return false
-	}
+	least := stageRank[minStage] // unknown or "": 0
 	for _, c := range v.Claims {
 		rank, ok := stageRank[c.Stage]
 		if !ok || rank < least {
@@ -81,19 +112,37 @@ func (v *Verdict) Flagged(labels []string, minStage string) bool {
 // IsFlagged reports whether the verdict carries any claim. Safe on a nil Verdict.
 func (v *Verdict) IsFlagged() bool { return v.Flagged(nil, "") }
 
+// requestState is what the middleware puts on every request's context.
+type requestState struct {
+	verdict  *Verdict
+	decision *Decision
+}
+
 type contextKey struct{}
 
-// FromContext returns the verified verdict the middleware put on a request's context, or nil when
-// the visitor has none (no script yet, a forged or expired verdict, another session's).
-func FromContext(ctx context.Context) *Verdict {
+func withState(r *http.Request, v *Verdict, d *Decision) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), contextKey{}, &requestState{verdict: v, decision: d}))
+}
+
+func stateOf(ctx context.Context) *requestState {
 	if ctx == nil {
 		return nil
 	}
-	v, _ := ctx.Value(contextKey{}).(*Verdict)
-	return v
+	s, _ := ctx.Value(contextKey{}).(*requestState)
+	return s
 }
 
-// FromRequest returns the verified verdict for this request, or nil. See FromContext.
+// FromContext returns the verdict the middleware put on a request's context, or nil when the
+// visitor has none (no script yet, a forged or expired verdict, another session's). The
+// middleware sets it on every request, nil included.
+func FromContext(ctx context.Context) *Verdict {
+	if s := stateOf(ctx); s != nil {
+		return s.verdict
+	}
+	return nil
+}
+
+// FromRequest returns the verdict for this request, or nil. See FromContext.
 func FromRequest(r *http.Request) *Verdict {
 	if r == nil {
 		return nil
@@ -101,48 +150,27 @@ func FromRequest(r *http.Request) *Verdict {
 	return FromContext(r.Context())
 }
 
-// ParsedSiteKey is a site key read apart: `rgk.<site>.v<version>.<secret>`.
-type parsedSiteKey struct {
-	Site    string
-	Version int
-	Secret  string
+// DecisionFromContext returns what Reguard would have done with this request in a dry run
+// (Block.DryRun, Block.DryRunReasons), or nil when it would have done nothing.
+func DecisionFromContext(ctx context.Context) *Decision {
+	if s := stateOf(ctx); s != nil {
+		return s.decision
+	}
+	return nil
 }
 
-var (
-	wordDashRe  = regexp.MustCompile(`^[\w-]+$`)
-	keyVersion  = regexp.MustCompile(`^v(\d+)$`)
-	sidCookieRe = regexp.MustCompile(`^[\w-]{1,64}$`)
-)
+// DecisionFromRequest returns the dry-run decision for this request, or nil. See
+// DecisionFromContext.
+func DecisionFromRequest(r *http.Request) *Decision {
+	if r == nil {
+		return nil
+	}
+	return DecisionFromContext(r.Context())
+}
 
 // parseSiteKey reads a site key; bare secrets (keys from before v0.4) parse without a site. Nil
 // when the value isn't a key.
-func parseSiteKey(key string) *parsedSiteKey {
-	k := strings.TrimSpace(key)
-	if k == "" {
-		return nil
-	}
-	if !strings.HasPrefix(k, "rgk.") {
-		if wordDashRe.MatchString(k) {
-			return &parsedSiteKey{Secret: k}
-		}
-		return nil
-	}
-	parts := strings.Split(k, ".")
-	if len(parts) < 4 {
-		return nil
-	}
-	secret := parts[len(parts)-1]
-	version := keyVersion.FindStringSubmatch(parts[len(parts)-2])
-	site := strings.Join(parts[1:len(parts)-2], ".")
-	if version == nil || site == "" || !wordDashRe.MatchString(secret) {
-		return nil
-	}
-	n, err := strconv.Atoi(version[1])
-	if err != nil {
-		return nil
-	}
-	return &parsedSiteKey{Site: site, Version: n, Secret: secret}
-}
+func parseSiteKey(key string) *sign.SiteKey { return sign.ParseSiteKey(key) }
 
 // cookieValue reads one cookie from a Cookie header, like the browser script and the Node SDK do.
 func cookieValue(header, name string) (string, bool) {
@@ -151,26 +179,22 @@ func cookieValue(header, name string) (string, bool) {
 	}
 	for _, part := range strings.Split(header, ";") {
 		i := strings.IndexByte(part, '=')
-		if i > 0 && strings.TrimSpace(part[:i]) == name {
-			return strings.TrimSpace(part[i+1:]), true
+		if i > 0 && sign.TrimJS(part[:i]) == name {
+			return sign.TrimJS(part[i+1:]), true
 		}
 	}
 	return "", false
 }
 
-func b64url(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
+func b64url(b []byte) string { return sign.B64(b) }
+
+func mac(secret, s string) []byte { return sign.MAC(secret, s) }
 
 func unb64url(s string) ([]byte, error) {
 	if b, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(s, "=")); err == nil {
 		return b, nil
 	}
 	return base64.URLEncoding.DecodeString(s)
-}
-
-func mac(secret, s string) []byte {
-	h := hmac.New(sha256.New, []byte(secret))
-	h.Write([]byte(s))
-	return h.Sum(nil)
 }
 
 // verifyVerdict returns the payload when the token is authentic, unexpired and for this site and
@@ -219,11 +243,81 @@ func verifyVerdict(secret, token, site, sid string, checkSid bool, nowMs int64) 
 	return &Verdict{V: 1, Sid: p.Sid, Site: p.Site, Outcome: p.Outcome, Claims: p.Claims, Exp: int64(p.Exp)}
 }
 
-// pushedVerdict wraps claims the collector sent back to your server for a session or visitor.
-func pushedVerdict(sid, site string, claims []Claim) *Verdict {
+// looksCurrent: a verdict cookie that didn't verify looks current (right site, this session, not
+// expired). Then its signature is what failed, which means a wrong or rotated key, not a stale
+// cookie.
+func looksCurrent(site, cookies string, nowMs int64) bool {
+	token, _ := cookieValue(cookies, verdictCookie)
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 || parts[0] != "v1" {
+		return false
+	}
+	body := strings.NewReplacer("-", "+", "_", "/").Replace(parts[1])
+	if len(body)%4 == 0 {
+		body = strings.TrimSuffix(strings.TrimSuffix(body, "="), "=")
+	}
+	raw, err := base64.RawStdEncoding.DecodeString(body)
+	if err != nil {
+		return false
+	}
+	var p map[string]json.RawMessage
+	if json.Unmarshal(raw, &p) != nil {
+		return false
+	}
+	var gotSite string
+	if json.Unmarshal(p["site"], &gotSite) != nil || gotSite != site {
+		return false
+	}
+	var exp float64
+	if json.Unmarshal(p["exp"], &exp) != nil || exp <= float64(nowMs) {
+		return false
+	}
+	sid, hasSid := cookieValue(cookies, sessionCookie)
+	rawSid, present := p["sid"]
+	if !hasSid {
+		return !present
+	}
+	var gotSid string
+	return present && json.Unmarshal(rawSid, &gotSid) == nil && gotSid == sid
+}
+
+// pushedVerdict wraps claims the collector sent back to your server for a session or visitor (no
+// token: they arrived over its authenticated channel).
+func pushedVerdict(sid, site string, claims []Claim, nowMs int64) *Verdict {
 	outcome := "insufficient_evidence"
 	if len(claims) > 0 {
 		outcome = "review"
 	}
-	return &Verdict{V: 1, Sid: sid, Site: site, Outcome: outcome, Claims: claims, Exp: time.Now().UnixMilli() + 60_000}
+	return &Verdict{V: 1, Sid: sid, Site: site, Outcome: outcome, Claims: claims, Exp: nowMs + 60_000, Source: SourceServer}
+}
+
+// mergeVerdicts adds the claims the collector pushed to the browser's verdict (deduplicated by
+// rule, label and stage).
+func mergeVerdicts(browser, pushed *Verdict) *Verdict {
+	if pushed == nil {
+		return browser
+	}
+	if browser == nil {
+		v := *pushed
+		v.Source = SourceServer
+		return &v
+	}
+	seen := map[Claim]bool{}
+	claims := make([]Claim, 0, len(browser.Claims)+len(pushed.Claims))
+	for _, c := range browser.Claims {
+		seen[c] = true
+		claims = append(claims, c)
+	}
+	for _, c := range pushed.Claims {
+		if !seen[c] {
+			claims = append(claims, c)
+		}
+	}
+	v := *browser
+	v.Claims = claims
+	v.Source = SourceBoth
+	if len(claims) > 0 && v.Outcome == "insufficient_evidence" {
+		v.Outcome = "review"
+	}
+	return &v
 }

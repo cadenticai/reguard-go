@@ -33,6 +33,9 @@ func (a *allowance) take(key string, now float64) bool {
 	return true
 }
 
+// has reports whether take would succeed at now, without using anything.
+func (a *allowance) has(key string, now float64) bool { return a.refill(key, now).tokens >= 1 }
+
 func (a *allowance) refill(key string, now float64) *bucket {
 	if e, ok := a.buckets[key]; ok {
 		b := e.Value.(*bucket)

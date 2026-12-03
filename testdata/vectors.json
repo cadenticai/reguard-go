@@ -2104,6 +2104,1351 @@
       }
     ]
   },
+  "normalizeIp": [
+    {
+      "token": "203.0.113.7",
+      "out": "203.0.113.7"
+    },
+    {
+      "token": " 203.0.113.7:51234 ",
+      "out": "203.0.113.7"
+    },
+    {
+      "token": "::ffff:10.0.0.1",
+      "out": "10.0.0.1"
+    },
+    {
+      "token": "[2001:DB8::1]:443",
+      "out": "2001:db8::1"
+    },
+    {
+      "token": "2001:db8:0:0:0:0:0:1",
+      "out": "2001:db8::1"
+    },
+    {
+      "token": "2001:db8::1:46532",
+      "out": "2001:db8::1"
+    },
+    {
+      "token": "fe80::1%eth0",
+      "out": "fe80::1"
+    },
+    {
+      "token": "\"198.51.100.4\"",
+      "out": "198.51.100.4"
+    },
+    {
+      "token": "2001:0db8:0000:0000:0001:0000:0000:0001",
+      "out": "2001:db8::1:0:0:1"
+    },
+    {
+      "token": "0:0:0:0:0:0:0:0",
+      "out": "::"
+    },
+    {
+      "token": "1:0:0:2:0:0:0:3",
+      "out": "1:0:0:2::3"
+    },
+    {
+      "token": "::1",
+      "out": "::1"
+    },
+    {
+      "token": "unknown",
+      "out": null
+    },
+    {
+      "token": "_hidden",
+      "out": null
+    },
+    {
+      "token": "010.0.0.1",
+      "out": null
+    },
+    {
+      "token": "256.1.1.1",
+      "out": null
+    },
+    {
+      "token": "1.2.3",
+      "out": null
+    },
+    {
+      "token": "",
+      "out": null
+    },
+    {
+      "token": "::1::2",
+      "out": null
+    },
+    {
+      "token": "abc",
+      "out": null
+    },
+    {
+      "token": "1.2.3.4.5",
+      "out": null
+    }
+  ],
+  "clientAddress": [
+    {
+      "why": "direct exposure: the peer, never a header the client wrote",
+      "peer": "198.51.100.20",
+      "headers": {
+        "x-forwarded-for": "1.2.3.4"
+      },
+      "mode": "auto",
+      "platform": null,
+      "out": {
+        "address": "198.51.100.20",
+        "internal": false,
+        "via": "socket"
+      }
+    },
+    {
+      "why": "ALB/nginx/k8s/Heroku: the entry the proxy appended",
+      "peer": "10.0.3.9",
+      "headers": {
+        "x-forwarded-for": "6.6.6.6, 203.0.113.7"
+      },
+      "mode": "auto",
+      "platform": null,
+      "out": {
+        "address": "203.0.113.7",
+        "internal": false,
+        "via": "forwarded"
+      }
+    },
+    {
+      "why": "several private hops",
+      "peer": "::ffff:10.0.0.2",
+      "headers": {
+        "x-forwarded-for": "203.0.113.7, 10.0.0.9, 192.168.0.4"
+      },
+      "mode": "auto",
+      "platform": null,
+      "out": {
+        "address": "203.0.113.7",
+        "internal": false,
+        "via": "forwarded"
+      }
+    },
+    {
+      "why": "carrier-grade NAT range is skipped",
+      "peer": "100.64.0.3",
+      "headers": {
+        "x-forwarded-for": "203.0.113.8, 100.70.1.1"
+      },
+      "mode": "auto",
+      "platform": null,
+      "out": {
+        "address": "203.0.113.8",
+        "internal": false,
+        "via": "forwarded"
+      }
+    },
+    {
+      "why": "junk entries are skipped",
+      "peer": "10.0.0.2",
+      "headers": {
+        "x-forwarded-for": "unknown, 203.0.113.9, _hidden"
+      },
+      "mode": "auto",
+      "platform": null,
+      "out": {
+        "address": "203.0.113.9",
+        "internal": false,
+        "via": "forwarded"
+      }
+    },
+    {
+      "why": "only private: internal",
+      "peer": "10.0.0.2",
+      "headers": {
+        "x-forwarded-for": "10.0.0.7"
+      },
+      "mode": "auto",
+      "platform": null,
+      "out": {
+        "address": "10.0.0.2",
+        "internal": true,
+        "via": "socket"
+      }
+    },
+    {
+      "why": "loopback with nothing: internal",
+      "peer": "127.0.0.1",
+      "headers": {},
+      "mode": "auto",
+      "platform": null,
+      "out": {
+        "address": "127.0.0.1",
+        "internal": true,
+        "via": "socket"
+      }
+    },
+    {
+      "why": "no peer, no headers",
+      "peer": "",
+      "headers": {},
+      "mode": "auto",
+      "platform": null,
+      "out": {
+        "address": "",
+        "internal": true,
+        "via": "socket"
+      }
+    },
+    {
+      "why": "Cloudflare peer: cf-connecting-ip",
+      "peer": "172.68.1.1",
+      "headers": {
+        "cf-connecting-ip": "203.0.113.7",
+        "x-forwarded-for": "6.6.6.6, 203.0.113.7"
+      },
+      "mode": "auto",
+      "platform": null,
+      "out": {
+        "address": "203.0.113.7",
+        "internal": false,
+        "via": "cloudflare"
+      }
+    },
+    {
+      "why": "not Cloudflare: cf-connecting-ip ignored",
+      "peer": "198.51.100.20",
+      "headers": {
+        "cf-connecting-ip": "6.6.6.6"
+      },
+      "mode": "auto",
+      "platform": null,
+      "out": {
+        "address": "198.51.100.20",
+        "internal": false,
+        "via": "socket"
+      }
+    },
+    {
+      "why": "Cloudflare IPv6 peer",
+      "peer": "2606:4700::1",
+      "headers": {
+        "cf-connecting-ip": "2001:db8::7"
+      },
+      "mode": "auto",
+      "platform": null,
+      "out": {
+        "address": "2001:db8::7",
+        "internal": false,
+        "via": "cloudflare"
+      }
+    },
+    {
+      "why": "Fly: fly-client-ip",
+      "peer": "66.241.1.1",
+      "headers": {
+        "fly-client-ip": "203.0.113.7",
+        "x-forwarded-for": "203.0.113.7, 66.241.1.1"
+      },
+      "platform": "fly",
+      "mode": "auto",
+      "out": {
+        "address": "203.0.113.7",
+        "internal": false,
+        "via": "platform:fly"
+      }
+    },
+    {
+      "why": "Vercel: x-vercel-forwarded-for",
+      "peer": "10.1.1.1",
+      "headers": {
+        "x-vercel-forwarded-for": "203.0.113.7"
+      },
+      "platform": "vercel",
+      "mode": "auto",
+      "out": {
+        "address": "203.0.113.7",
+        "internal": false,
+        "via": "platform:vercel"
+      }
+    },
+    {
+      "why": "Railway: x-real-ip",
+      "peer": "100.64.0.3",
+      "headers": {
+        "x-real-ip": "203.0.113.7"
+      },
+      "platform": "railway",
+      "mode": "auto",
+      "out": {
+        "address": "203.0.113.7",
+        "internal": false,
+        "via": "platform:railway"
+      }
+    },
+    {
+      "why": "Netlify",
+      "peer": "10.1.1.1",
+      "headers": {
+        "x-nf-client-connection-ip": "203.0.113.7"
+      },
+      "platform": "netlify",
+      "mode": "auto",
+      "out": {
+        "address": "203.0.113.7",
+        "internal": false,
+        "via": "platform:netlify"
+      }
+    },
+    {
+      "why": "App Engine",
+      "peer": "10.1.1.1",
+      "headers": {
+        "x-appengine-user-ip": "203.0.113.7"
+      },
+      "platform": "appengine",
+      "mode": "auto",
+      "out": {
+        "address": "203.0.113.7",
+        "internal": false,
+        "via": "platform:appengine"
+      }
+    },
+    {
+      "why": "platform header missing: falls back to the walk",
+      "peer": "10.1.1.1",
+      "headers": {
+        "x-forwarded-for": "203.0.113.70"
+      },
+      "platform": "fly",
+      "mode": "auto",
+      "out": {
+        "address": "203.0.113.70",
+        "internal": false,
+        "via": "forwarded"
+      }
+    },
+    {
+      "why": "framework-resolved address wins",
+      "peer": "10.0.0.2",
+      "headers": {
+        "x-forwarded-for": "203.0.113.7"
+      },
+      "framework": "::ffff:203.0.113.8",
+      "mode": "auto",
+      "platform": null,
+      "out": {
+        "address": "203.0.113.8",
+        "internal": false,
+        "via": "framework"
+      }
+    },
+    {
+      "why": "more than 32 entries: only the last 32",
+      "peer": "10.0.0.2",
+      "headers": {
+        "x-forwarded-for": "203.0.113.7, 10.0.0.1, 10.0.0.1, 10.0.0.1, 10.0.0.1, 10.0.0.1, 10.0.0.1, 10.0.0.1, 10.0.0.1, 10.0.0.1, 10.0.0.1, 10.0.0.1, 10.0.0.1, 10.0.0.1, 10.0.0.1, 10.0.0.1, 10.0.0.1, 10.0.0.1, 10.0.0.1, 10.0.0.1, 10.0.0.1, 10.0.0.1, 10.0.0.1, 10.0.0.1, 10.0.0.1, 10.0.0.1, 10.0.0.1, 10.0.0.1, 10.0.0.1, 10.0.0.1, 10.0.0.1, 10.0.0.1, 10.0.0.1, 10.0.0.1, 10.0.0.1, 10.0.0.1, 10.0.0.1, 10.0.0.1, 10.0.0.1, 10.0.0.1, 10.0.0.1"
+      },
+      "mode": "auto",
+      "platform": null,
+      "out": {
+        "address": "10.0.0.2",
+        "internal": true,
+        "via": "socket"
+      }
+    },
+    {
+      "why": "mode socket",
+      "peer": "35.191.0.1",
+      "headers": {
+        "x-forwarded-for": "6.6.6.6, 203.0.113.7"
+      },
+      "mode": "socket",
+      "platform": null,
+      "out": {
+        "address": "35.191.0.1",
+        "internal": false,
+        "via": "socket"
+      }
+    },
+    {
+      "why": "mode header (CloudFront-Viewer-Address)",
+      "peer": "10.0.0.2",
+      "headers": {
+        "cloudfront-viewer-address": "198.51.100.10:46532"
+      },
+      "mode": {
+        "header": "CloudFront-Viewer-Address"
+      },
+      "platform": null,
+      "out": {
+        "address": "198.51.100.10",
+        "internal": false,
+        "via": "header"
+      }
+    },
+    {
+      "why": "mode header missing: the peer",
+      "peer": "10.0.0.2",
+      "headers": {},
+      "mode": {
+        "header": "x-real-ip"
+      },
+      "platform": null,
+      "out": {
+        "address": "10.0.0.2",
+        "internal": true,
+        "via": "socket"
+      }
+    },
+    {
+      "why": "mode hops 2 (GCP: LB address last)",
+      "peer": "35.191.0.1",
+      "headers": {
+        "x-forwarded-for": "6.6.6.6, 203.0.113.7, 130.211.0.5"
+      },
+      "mode": {
+        "hops": 2
+      },
+      "platform": null,
+      "out": {
+        "address": "203.0.113.7",
+        "internal": false,
+        "via": "hops"
+      }
+    },
+    {
+      "why": "mode hops beyond the chain: the leftmost",
+      "peer": "35.191.0.1",
+      "headers": {
+        "x-forwarded-for": "203.0.113.7"
+      },
+      "mode": {
+        "hops": 5
+      },
+      "platform": null,
+      "out": {
+        "address": "203.0.113.7",
+        "internal": false,
+        "via": "hops"
+      }
+    },
+    {
+      "why": "mode proxies",
+      "peer": "35.191.0.1",
+      "headers": {
+        "x-forwarded-for": "6.6.6.6, 203.0.113.7, 130.211.0.5"
+      },
+      "mode": {
+        "proxies": [
+          "35.191.0.0/16",
+          "130.211.0.0/22"
+        ]
+      },
+      "platform": null,
+      "out": {
+        "address": "203.0.113.7",
+        "internal": false,
+        "via": "proxies"
+      }
+    },
+    {
+      "why": "mode proxies: a single address",
+      "peer": "198.51.100.1",
+      "headers": {
+        "x-forwarded-for": "203.0.113.5"
+      },
+      "mode": {
+        "proxies": [
+          "198.51.100.1"
+        ]
+      },
+      "platform": null,
+      "out": {
+        "address": "203.0.113.5",
+        "internal": false,
+        "via": "proxies"
+      }
+    }
+  ],
+  "canonicalPath": [
+    {
+      "target": "/%61pi/items?x=1",
+      "out": {
+        "raw": "/%61pi/items",
+        "decoded": "/api/items"
+      }
+    },
+    {
+      "target": "/app.js%2Emap",
+      "out": {
+        "raw": "/app.js%2Emap",
+        "decoded": "/app.js.map"
+      }
+    },
+    {
+      "target": "//api///items",
+      "out": {
+        "raw": "//api///items",
+        "decoded": "/api/items"
+      }
+    },
+    {
+      "target": "/public/../api/x",
+      "out": {
+        "raw": "/public/../api/x",
+        "decoded": "/api/x"
+      }
+    },
+    {
+      "target": "/a/./b/",
+      "out": {
+        "raw": "/a/./b/",
+        "decoded": "/a/b/"
+      }
+    },
+    {
+      "target": "/../../etc",
+      "out": {
+        "raw": "/../../etc",
+        "decoded": "/etc"
+      }
+    },
+    {
+      "target": "/a/b/..",
+      "out": {
+        "raw": "/a/b/..",
+        "decoded": "/a/"
+      }
+    },
+    {
+      "target": "/%252e%252e/x",
+      "out": {
+        "raw": "/%252e%252e/x",
+        "decoded": "/%2e%2e/x"
+      }
+    },
+    {
+      "target": "/api%2Fitems",
+      "out": {
+        "raw": "/api%2Fitems",
+        "decoded": "/api/items"
+      }
+    },
+    {
+      "target": "http://shop.example/api/items?q=1",
+      "out": {
+        "raw": "/api/items",
+        "decoded": "/api/items"
+      }
+    },
+    {
+      "target": "https://shop.example",
+      "out": {
+        "raw": "/",
+        "decoded": "/"
+      }
+    },
+    {
+      "target": "/%61/%ff",
+      "out": {
+        "raw": "/%61/%ff",
+        "decoded": "/a/%ff"
+      }
+    },
+    {
+      "target": "/%zz/%61",
+      "out": {
+        "raw": "/%zz/%61",
+        "decoded": "/%zz/a"
+      }
+    },
+    {
+      "target": "/caf%C3%A9",
+      "out": {
+        "raw": "/caf%C3%A9",
+        "decoded": "/café"
+      }
+    },
+    {
+      "target": "",
+      "out": {
+        "raw": "/",
+        "decoded": "/"
+      }
+    },
+    {
+      "target": "api",
+      "out": {
+        "raw": "/api",
+        "decoded": "/api"
+      }
+    },
+    {
+      "target": "/x#frag",
+      "out": {
+        "raw": "/x",
+        "decoded": "/x"
+      }
+    },
+    {
+      "target": "/a//../b",
+      "out": {
+        "raw": "/a//../b",
+        "decoded": "/b"
+      }
+    },
+    {
+      "target": "/%2e%2e/admin",
+      "out": {
+        "raw": "/%2e%2e/admin",
+        "decoded": "/admin"
+      }
+    },
+    {
+      "target": "/A/%2E/B",
+      "out": {
+        "raw": "/A/%2E/B",
+        "decoded": "/A/B"
+      }
+    }
+  ],
+  "pathRules": [
+    {
+      "patterns": [
+        "/api/*"
+      ],
+      "target": "/%61pi/items",
+      "either": true,
+      "both": false
+    },
+    {
+      "patterns": [
+        "/api/*"
+      ],
+      "target": "/api/items",
+      "either": true,
+      "both": true
+    },
+    {
+      "patterns": [
+        "/api/*"
+      ],
+      "target": "/webhooks/../api/x",
+      "either": true,
+      "both": false
+    },
+    {
+      "patterns": [
+        "/webhooks/*"
+      ],
+      "target": "/webhooks/stripe",
+      "either": true,
+      "both": true
+    },
+    {
+      "patterns": [
+        "/webhooks/*"
+      ],
+      "target": "/webhooks/..%2Fapi/x",
+      "either": true,
+      "both": false
+    },
+    {
+      "patterns": [
+        "/webhooks/*"
+      ],
+      "target": "/webhooks/../api/x",
+      "either": true,
+      "both": false
+    },
+    {
+      "patterns": [
+        "/a"
+      ],
+      "target": "/a/",
+      "either": false,
+      "both": false
+    },
+    {
+      "patterns": [
+        "*.map"
+      ],
+      "target": "/x.js%2Emap",
+      "either": true,
+      "both": false
+    }
+  ],
+  "configErrors": [
+    {
+      "options": {
+        "forward": false
+      },
+      "error": {
+        "option": "forward",
+        "code": "removed_option"
+      }
+    },
+    {
+      "options": {
+        "flushIntervalMs": "fast"
+      },
+      "error": {
+        "option": "flushIntervalMs",
+        "code": "invalid_type"
+      }
+    },
+    {
+      "options": {
+        "block": {
+          "minStage": "alerts"
+        }
+      },
+      "error": {
+        "option": "block.minStage",
+        "code": "invalid_value"
+      }
+    },
+    {
+      "options": {
+        "block": {
+          "labels": []
+        }
+      },
+      "error": {
+        "option": "block.labels",
+        "code": "empty_list"
+      }
+    },
+    {
+      "options": {
+        "block": {
+          "labels": [
+            "bots"
+          ]
+        }
+      },
+      "error": {
+        "option": "block.labels",
+        "code": "invalid_value"
+      }
+    },
+    {
+      "options": {
+        "block": {
+          "pace": {
+            "documents": {
+              "perSecond": 0
+            }
+          }
+        }
+      },
+      "error": {
+        "option": "block.pace.documents.perSecond",
+        "code": "out_of_range"
+      }
+    },
+    {
+      "options": {
+        "block": {
+          "pace": {
+            "notFound": {
+              "burst": 0
+            }
+          }
+        }
+      },
+      "error": {
+        "option": "block.pace.notFound.burst",
+        "code": "out_of_range"
+      }
+    },
+    {
+      "options": {
+        "block": {
+          "dryRun": [
+            "everything"
+          ]
+        }
+      },
+      "error": {
+        "option": "block.dryRun",
+        "code": "invalid_value"
+      }
+    },
+    {
+      "options": {
+        "block": {
+          "dryRun": []
+        }
+      },
+      "error": {
+        "option": "block.dryRun",
+        "code": "empty_list"
+      }
+    },
+    {
+      "options": {
+        "block": {
+          "status": 200
+        }
+      },
+      "error": {
+        "option": "block.status",
+        "code": "out_of_range"
+      }
+    },
+    {
+      "options": {
+        "block": {
+          "require": [
+            "api/*"
+          ]
+        }
+      },
+      "error": {
+        "option": "block.require",
+        "code": "invalid_value"
+      }
+    },
+    {
+      "options": {
+        "block": {
+          "allow": [
+            42
+          ]
+        }
+      },
+      "error": {
+        "option": "block.allow",
+        "code": "invalid_value"
+      }
+    },
+    {
+      "options": {
+        "clientIp": "first"
+      },
+      "error": {
+        "option": "clientIp",
+        "code": "invalid_type"
+      }
+    },
+    {
+      "options": {
+        "clientIp": {
+          "hops": 0
+        }
+      },
+      "error": {
+        "option": "clientIp",
+        "code": "invalid_value"
+      }
+    },
+    {
+      "options": {
+        "clientIp": {
+          "proxies": [
+            "10.0.0.0/33"
+          ]
+        }
+      },
+      "error": {
+        "option": "clientIp",
+        "code": "invalid_value"
+      }
+    },
+    {
+      "options": {
+        "clientIp": {
+          "header": "x-real-ip",
+          "hops": 1
+        }
+      },
+      "error": {
+        "option": "clientIp",
+        "code": "invalid_value"
+      }
+    },
+    {
+      "options": {
+        "cookieDomain": "not a domain"
+      },
+      "error": {
+        "option": "cookieDomain",
+        "code": "invalid_value"
+      }
+    },
+    {
+      "options": {
+        "timeoutMs": 0
+      },
+      "error": {
+        "option": "timeoutMs",
+        "code": "out_of_range"
+      }
+    },
+    {
+      "options": {
+        "collect": {
+          "pages": "hash"
+        }
+      },
+      "error": {
+        "option": "collect.pages",
+        "code": "invalid_value"
+      }
+    },
+    {
+      "options": {
+        "collect": {
+          "skip": [
+            "no-slash"
+          ]
+        }
+      },
+      "error": {
+        "option": "collect.skip",
+        "code": "invalid_value"
+      }
+    },
+    {
+      "options": {
+        "collect": {
+          "behaviour": false
+        }
+      },
+      "error": {
+        "option": "collect.behaviour",
+        "code": "unknown_option"
+      }
+    },
+    {
+      "options": {
+        "sourceMaps": "hide"
+      },
+      "error": {
+        "option": "sourceMaps",
+        "code": "invalid_value"
+      }
+    },
+    {
+      "options": {
+        "block": {
+          "requireMaxAgeMs": 10
+        }
+      },
+      "error": {
+        "option": "block.requireMaxAgeMs",
+        "code": "out_of_range"
+      }
+    }
+  ],
+  "configValid": [
+    {
+      "options": {},
+      "out": {
+        "blocking": false,
+        "dryRun": [],
+        "minStage": null,
+        "pace": null,
+        "cookieDomain": null,
+        "clientIp": "auto"
+      }
+    },
+    {
+      "options": {
+        "block": true
+      },
+      "out": {
+        "blocking": true,
+        "dryRun": [],
+        "minStage": "candidate",
+        "pace": {
+          "documents": {
+            "burst": 30,
+            "perSecond": 1
+          },
+          "api": {
+            "burst": 60,
+            "perSecond": 5
+          },
+          "notFound": {
+            "burst": 20,
+            "perSecond": 0.5
+          }
+        },
+        "cookieDomain": null,
+        "clientIp": "auto"
+      }
+    },
+    {
+      "options": {
+        "block": {
+          "dryRun": [
+            "require",
+            "pace"
+          ],
+          "allow": [
+            "/webhooks/*"
+          ],
+          "minStage": "alert"
+        }
+      },
+      "out": {
+        "blocking": true,
+        "dryRun": [
+          "pace",
+          "require"
+        ],
+        "minStage": "alert",
+        "pace": {
+          "documents": {
+            "burst": 30,
+            "perSecond": 1
+          },
+          "api": {
+            "burst": 60,
+            "perSecond": 5
+          },
+          "notFound": {
+            "burst": 20,
+            "perSecond": 0.5
+          }
+        },
+        "cookieDomain": null,
+        "clientIp": "auto"
+      }
+    },
+    {
+      "options": {
+        "clientIp": {
+          "hops": 2
+        }
+      },
+      "out": {
+        "blocking": false,
+        "dryRun": [],
+        "minStage": null,
+        "pace": null,
+        "cookieDomain": null,
+        "clientIp": {
+          "hops": 2
+        }
+      }
+    },
+    {
+      "options": {
+        "cookieDomain": ".Example.com"
+      },
+      "out": {
+        "blocking": false,
+        "dryRun": [],
+        "minStage": null,
+        "pace": null,
+        "cookieDomain": "example.com",
+        "clientIp": "auto"
+      }
+    },
+    {
+      "options": {
+        "block": {
+          "pace": {
+            "api": {
+              "burst": 100
+            }
+          }
+        }
+      },
+      "out": {
+        "blocking": true,
+        "dryRun": [],
+        "minStage": "candidate",
+        "pace": {
+          "documents": {
+            "burst": 30,
+            "perSecond": 1
+          },
+          "api": {
+            "burst": 100,
+            "perSecond": 5
+          },
+          "notFound": {
+            "burst": 20,
+            "perSecond": 0.5
+          }
+        },
+        "cookieDomain": null,
+        "clientIp": "auto"
+      }
+    }
+  ],
+  "flagged": [
+    {
+      "claims": [
+        {
+          "rule": "r.a",
+          "label": "rea",
+          "stage": "candidate"
+        },
+        {
+          "rule": "r.b",
+          "label": "unauthorized_extraction",
+          "stage": "alert"
+        }
+      ],
+      "out": true
+    },
+    {
+      "claims": [
+        {
+          "rule": "r.a",
+          "label": "rea",
+          "stage": "candidate"
+        },
+        {
+          "rule": "r.b",
+          "label": "unauthorized_extraction",
+          "stage": "alert"
+        }
+      ],
+      "minStage": "alert",
+      "out": true
+    },
+    {
+      "claims": [
+        {
+          "rule": "r.a",
+          "label": "rea",
+          "stage": "candidate"
+        },
+        {
+          "rule": "r.b",
+          "label": "unauthorized_extraction",
+          "stage": "alert"
+        }
+      ],
+      "minStage": "enforce",
+      "out": false
+    },
+    {
+      "claims": [
+        {
+          "rule": "r.a",
+          "label": "rea",
+          "stage": "candidate"
+        },
+        {
+          "rule": "r.b",
+          "label": "unauthorized_extraction",
+          "stage": "alert"
+        }
+      ],
+      "labels": [
+        "rea"
+      ],
+      "minStage": "alert",
+      "out": false
+    },
+    {
+      "claims": [
+        {
+          "rule": "r.a",
+          "label": "rea",
+          "stage": "candidate"
+        },
+        {
+          "rule": "r.b",
+          "label": "unauthorized_extraction",
+          "stage": "alert"
+        }
+      ],
+      "labels": "unauthorized_extraction",
+      "out": true
+    },
+    {
+      "claims": [
+        {
+          "rule": "r.a",
+          "label": "rea",
+          "stage": "candidate"
+        },
+        {
+          "rule": "r.b",
+          "label": "unauthorized_extraction",
+          "stage": "alert"
+        }
+      ],
+      "labels": [],
+      "out": true
+    },
+    {
+      "claims": [],
+      "out": false
+    },
+    {
+      "claims": [
+        {
+          "rule": "r.a",
+          "label": "rea",
+          "stage": "candidate"
+        },
+        {
+          "rule": "r.b",
+          "label": "unauthorized_extraction",
+          "stage": "alert"
+        }
+      ],
+      "labels": [
+        "automated_exploration"
+      ],
+      "out": false
+    }
+  ],
+  "answers": [
+    {
+      "reason": "flagged",
+      "html": true,
+      "out": {
+        "contentType": "text/html; charset=utf-8",
+        "body": "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Please slow down</title></head><body><h1>Please slow down</h1><p>This browser looks like it is being driven by an automated tool. Try again in a few minutes.</p></body></html>"
+      }
+    },
+    {
+      "reason": "flagged",
+      "html": false,
+      "out": {
+        "contentType": "application/json",
+        "body": "{\"error\":\"Too many automated requests from this browser. Try again in a few minutes.\",\"code\":\"reguard.blocked\"}"
+      }
+    },
+    {
+      "reason": "flagged_server",
+      "html": true,
+      "out": {
+        "contentType": "text/html; charset=utf-8",
+        "body": "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Please slow down</title></head><body><h1>Please slow down</h1><p>This browser looks like it is being driven by an automated tool. Try again in a few minutes.</p></body></html>"
+      }
+    },
+    {
+      "reason": "flagged_server",
+      "html": false,
+      "out": {
+        "contentType": "application/json",
+        "body": "{\"error\":\"Too many automated requests from this browser. Try again in a few minutes.\",\"code\":\"reguard.blocked\"}"
+      }
+    },
+    {
+      "reason": "require",
+      "html": true,
+      "out": {
+        "contentType": "text/html; charset=utf-8",
+        "body": "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Reload the page to continue</title></head><body><h1>Reload the page to continue</h1><p>This page needs its security check to run. Reload the page; if this keeps happening, allow scripts from this site.</p></body></html>"
+      }
+    },
+    {
+      "reason": "require",
+      "html": false,
+      "out": {
+        "contentType": "application/json",
+        "body": "{\"error\":\"This request needs the page's security check. Reload the page and try again.\",\"code\":\"reguard.require\"}"
+      }
+    },
+    {
+      "reason": "pace",
+      "html": true,
+      "out": {
+        "contentType": "text/plain; charset=utf-8",
+        "body": "Too many requests. Slow down and try again in a moment."
+      }
+    },
+    {
+      "reason": "pace",
+      "html": false,
+      "out": {
+        "contentType": "application/json",
+        "body": "{\"error\":\"Too many requests. Slow down and try again in a moment.\",\"code\":\"reguard.pace\"}"
+      }
+    }
+  ],
+  "cspNonce": [
+    {
+      "csp": "script-src 'self' 'nonce-abc123'",
+      "out": "abc123"
+    },
+    {
+      "csp": "default-src 'self' 'nonce-dflt'; img-src *",
+      "out": "dflt"
+    },
+    {
+      "csp": "default-src 'nonce-a'; script-src 'self' 'nonce-b'",
+      "out": "b"
+    },
+    {
+      "csp": "script-src-elem 'nonce-elem'; script-src 'nonce-other'",
+      "out": "elem"
+    },
+    {
+      "csp": "script-src 'self'",
+      "out": null
+    },
+    {
+      "csp": "",
+      "out": null
+    },
+    {
+      "csp": "script-src 'nonce-bad chars'",
+      "out": null
+    }
+  ],
+  "renderScriptTag": [
+    {
+      "collect": {},
+      "out": "<script async src=\"/_s/sdk.js\" data-site=\"site_vec1\"></script>"
+    },
+    {
+      "collect": {
+        "pages": "hashed"
+      },
+      "fresh": 30,
+      "cookieDomain": "example.com",
+      "nonce": "n0nce+/=",
+      "out": "<script async src=\"/_s/sdk.js\" data-site=\"site_vec1\" data-pages=\"hashed\" data-fresh=\"30\" data-cookie-domain=\"example.com\" nonce=\"n0nce+/=\"></script>"
+    },
+    {
+      "collect": {
+        "behavior": false,
+        "skip": [
+          "/account/*"
+        ]
+      },
+      "nonce": "bad nonce",
+      "out": "<script async src=\"/_s/sdk.js\" data-site=\"site_vec1\" data-behavior=\"off\" data-skip=\"/account/*\"></script>"
+    }
+  ],
+  "testCookie": [
+    {
+      "sid": "test_session_0123456789",
+      "claims": [],
+      "issuedAt": 1800000000000,
+      "out": "_s=test_session_0123456789; _sv=v1.eyJ2IjoxLCJzaWQiOiJ0ZXN0X3Nlc3Npb25fMDEyMzQ1Njc4OSIsInNpdGUiOiJzaXRlX3ZlYzEiLCJvdXRjb21lIjoiaW5zdWZmaWNpZW50X2V2aWRlbmNlIiwiY2xhaW1zIjpbXSwiZXhwIjoxODAwMDAwNjAwMDAwfQ.XkqKAEYzFnK5JUBOaxGGBjDHGQ6EBJdCzlB_LxtqstI"
+    },
+    {
+      "sid": "sid_fixed_abc",
+      "claims": [
+        {
+          "rule": "test.claim.unauthorized_extraction",
+          "label": "unauthorized_extraction",
+          "stage": "alert"
+        },
+        {
+          "rule": "custom.rule",
+          "label": "rea",
+          "stage": "candidate"
+        }
+      ],
+      "issuedAt": 1800000000000,
+      "out": "_s=sid_fixed_abc; _sv=v1.eyJ2IjoxLCJzaWQiOiJzaWRfZml4ZWRfYWJjIiwic2l0ZSI6InNpdGVfdmVjMSIsIm91dGNvbWUiOiJyZXZpZXciLCJjbGFpbXMiOlt7InJ1bGUiOiJ0ZXN0LmNsYWltLnVuYXV0aG9yaXplZF9leHRyYWN0aW9uIiwibGFiZWwiOiJ1bmF1dGhvcml6ZWRfZXh0cmFjdGlvbiIsInN0YWdlIjoiYWxlcnQifSx7InJ1bGUiOiJjdXN0b20ucnVsZSIsImxhYmVsIjoicmVhIiwic3RhZ2UiOiJjYW5kaWRhdGUifV0sImV4cCI6MTgwMDAwMDYwMDAwMH0.87G_bXDbpUymB0C0L_5OUrzEjY4x63fDG9M7MfJDqrg"
+    }
+  ],
   "middleware": {
     "scriptTags": [
       {
@@ -2292,7 +3637,7 @@
           "set-cookie": [
             "_s=newsid; Path=/; HttpOnly"
           ],
-          "date": "Wed, 02 Dec 2026 23:29:03 GMT",
+          "date": "Thu, 03 Dec 2026 22:02:45 GMT",
           "connection": "keep-alive",
           "keep-alive": "timeout=5",
           "transfer-encoding": "chunked"
@@ -2315,7 +3660,7 @@
       }
     },
     "summaries": {
-      "note": "The middleware runs with ignore: path === '/healthz'. Compare each event without `at`, `client.order` and `client.httpVersion` (transport details). The fourth request (an ordinary browser without a session) is not watchworthy, so it sends nothing; /healthz is ignored. Responses are sent with the given status, content type and body; responseBytes counts the body as sent (the tag is added to HTML pages first).",
+      "note": "The middleware runs with ignore: [\"/healthz\"]. Compare each event without `at`, `client.order` and `client.httpVersion` (transport details). The fourth request (an ordinary browser without a session) is not watchworthy, so it sends nothing; /healthz is ignored. Responses are sent with the given status, content type and body; responseBytes counts the body as sent (the tag is added to HTML pages first).",
       "requests": [
         {
           "method": "GET",
@@ -2410,7 +3755,7 @@
           "events": [
             {
               "sid": "sid_abc",
-              "at": 1796254143794,
+              "at": 1796335365303,
               "method": "GET",
               "url": "/products/:n?ref=&utm_source=",
               "item": "EQSQYOIX3UDCQOXe",
@@ -2441,11 +3786,12 @@
                   "connection"
                 ],
                 "secure": true
-              }
+              },
+              "internal": true
             },
             {
               "sid": "sid_abc",
-              "at": 1796254143795,
+              "at": 1796335365303,
               "method": "GET",
               "url": "/api/items?page=&q=&cb=",
               "item": "bb5M4uAcUsxex9_w",
@@ -2495,10 +3841,11 @@
                 "responseBytes": 17,
                 "listLength": null,
                 "pageValue": 2
-              }
+              },
+              "internal": true
             },
             {
-              "at": 1796254143795,
+              "at": 1796335365303,
               "method": "GET",
               "url": "/.env",
               "item": "GRD3wb1mRPtrqk1L",
@@ -2537,7 +3884,7 @@
           "events": [
             {
               "sid": "sid_abc",
-              "at": 1796254143796,
+              "at": 1796335365304,
               "method": "GET",
               "url": "",
               "item": "EQSQYOIX3UDCQOXe",
@@ -2571,11 +3918,12 @@
                   "connection"
                 ],
                 "secure": true
-              }
+              },
+              "internal": true
             },
             {
               "sid": "sid_abc",
-              "at": 1796254143796,
+              "at": 1796335365304,
               "method": "GET",
               "url": "",
               "item": "bb5M4uAcUsxex9_w",
@@ -2628,10 +3976,11 @@
                 "responseBytes": 17,
                 "listLength": null,
                 "pageValue": 2
-              }
+              },
+              "internal": true
             },
             {
-              "at": 1796254143797,
+              "at": 1796335365304,
               "method": "GET",
               "url": "",
               "item": "GRD3wb1mRPtrqk1L",
@@ -2674,7 +4023,7 @@
           "events": [
             {
               "sid": "sid_abc",
-              "at": 1796254143798,
+              "at": 1796335365306,
               "method": "GET",
               "url": "",
               "traits": {
@@ -2707,11 +4056,12 @@
                   "connection"
                 ],
                 "secure": true
-              }
+              },
+              "internal": true
             },
             {
               "sid": "sid_abc",
-              "at": 1796254143798,
+              "at": 1796335365306,
               "method": "GET",
               "url": "",
               "traits": {
@@ -2762,11 +4112,678 @@
                 "responseBytes": 17,
                 "listLength": null,
                 "pageValue": 2
-              }
+              },
+              "internal": true
             }
           ]
         }
       }
-    }
+    },
+    "scenarios": [
+      {
+        "why": "dry run reports a flagged visitor; the app answers",
+        "options": {
+          "block": {
+            "dryRun": true
+          }
+        },
+        "peer": "127.0.0.1",
+        "steps": [
+          {
+            "path": "/api/items",
+            "headers": {
+              "cookie": "_s=sid_scn_0123456789ab; _sv=v1.eyJ2IjoxLCJzaWQiOiJzaWRfc2NuXzAxMjM0NTY3ODlhYiIsInNpdGUiOiJzaXRlX3ZlYzEiLCJvdXRjb21lIjoicmV2aWV3IiwiY2xhaW1zIjpbeyJydWxlIjoiZXh0cmFjdGlvbi5jbGFpbS54IiwibGFiZWwiOiJ1bmF1dGhvcml6ZWRfZXh0cmFjdGlvbiIsInN0YWdlIjoiY2FuZGlkYXRlIn1dLCJleHAiOjQxMDI0NDQ4MDAwMDB9.gTaK4O71RPUsVULr3wRTGSv7HC3pIbP4avBZ8gOqHzE"
+            },
+            "app": {
+              "status": 200,
+              "contentType": "application/json",
+              "body": "{\"ok\":true}"
+            }
+          }
+        ],
+        "expect": [
+          {
+            "status": 200,
+            "appRan": true,
+            "retryAfter": null,
+            "code": null,
+            "decision": {
+              "reason": "flagged",
+              "dryRun": true
+            }
+          }
+        ]
+      },
+      {
+        "why": "a flagged visitor is blocked: JSON for API calls, a page for page loads",
+        "options": {
+          "block": true
+        },
+        "peer": "127.0.0.1",
+        "steps": [
+          {
+            "path": "/api/items",
+            "headers": {
+              "cookie": "_s=sid_scn_0123456789ab; _sv=v1.eyJ2IjoxLCJzaWQiOiJzaWRfc2NuXzAxMjM0NTY3ODlhYiIsInNpdGUiOiJzaXRlX3ZlYzEiLCJvdXRjb21lIjoicmV2aWV3IiwiY2xhaW1zIjpbeyJydWxlIjoiZXh0cmFjdGlvbi5jbGFpbS54IiwibGFiZWwiOiJ1bmF1dGhvcml6ZWRfZXh0cmFjdGlvbiIsInN0YWdlIjoiY2FuZGlkYXRlIn1dLCJleHAiOjQxMDI0NDQ4MDAwMDB9.gTaK4O71RPUsVULr3wRTGSv7HC3pIbP4avBZ8gOqHzE"
+            },
+            "app": {
+              "status": 200,
+              "contentType": "application/json",
+              "body": "{\"ok\":true}"
+            }
+          },
+          {
+            "path": "/orders",
+            "headers": {
+              "cookie": "_s=sid_scn_0123456789ab; _sv=v1.eyJ2IjoxLCJzaWQiOiJzaWRfc2NuXzAxMjM0NTY3ODlhYiIsInNpdGUiOiJzaXRlX3ZlYzEiLCJvdXRjb21lIjoicmV2aWV3IiwiY2xhaW1zIjpbeyJydWxlIjoiZXh0cmFjdGlvbi5jbGFpbS54IiwibGFiZWwiOiJ1bmF1dGhvcml6ZWRfZXh0cmFjdGlvbiIsInN0YWdlIjoiY2FuZGlkYXRlIn1dLCJleHAiOjQxMDI0NDQ4MDAwMDB9.gTaK4O71RPUsVULr3wRTGSv7HC3pIbP4avBZ8gOqHzE",
+              "accept": "text/html"
+            },
+            "app": {
+              "status": 200,
+              "contentType": "text/html",
+              "body": "<html><head></head><body>p</body></html>"
+            }
+          }
+        ],
+        "expect": [
+          {
+            "status": 429,
+            "appRan": false,
+            "retryAfter": "120",
+            "code": "reguard.blocked",
+            "decision": null
+          },
+          {
+            "status": 429,
+            "appRan": false,
+            "retryAfter": "120",
+            "code": null,
+            "decision": null
+          }
+        ]
+      },
+      {
+        "why": "minStage filters claims on trial",
+        "options": {
+          "block": {
+            "minStage": "alert"
+          }
+        },
+        "peer": "127.0.0.1",
+        "steps": [
+          {
+            "path": "/api/a",
+            "headers": {
+              "cookie": "_s=sid_scn_0123456789ab; _sv=v1.eyJ2IjoxLCJzaWQiOiJzaWRfc2NuXzAxMjM0NTY3ODlhYiIsInNpdGUiOiJzaXRlX3ZlYzEiLCJvdXRjb21lIjoicmV2aWV3IiwiY2xhaW1zIjpbeyJydWxlIjoiZXh0cmFjdGlvbi5jbGFpbS54IiwibGFiZWwiOiJ1bmF1dGhvcml6ZWRfZXh0cmFjdGlvbiIsInN0YWdlIjoiY2FuZGlkYXRlIn1dLCJleHAiOjQxMDI0NDQ4MDAwMDB9.gTaK4O71RPUsVULr3wRTGSv7HC3pIbP4avBZ8gOqHzE"
+            },
+            "app": {
+              "status": 200,
+              "contentType": "application/json",
+              "body": "{\"ok\":true}"
+            }
+          },
+          {
+            "path": "/api/b",
+            "headers": {
+              "cookie": "_s=sid_scn_0123456789ab; _sv=v1.eyJ2IjoxLCJzaWQiOiJzaWRfc2NuXzAxMjM0NTY3ODlhYiIsInNpdGUiOiJzaXRlX3ZlYzEiLCJvdXRjb21lIjoicmV2aWV3IiwiY2xhaW1zIjpbeyJydWxlIjoiZXh0cmFjdGlvbi5jbGFpbS55IiwibGFiZWwiOiJ1bmF1dGhvcml6ZWRfZXh0cmFjdGlvbiIsInN0YWdlIjoiYWxlcnQifV0sImV4cCI6NDEwMjQ0NDgwMDAwMH0.xBK-C3j8TUPiZo7JrExm3MG9cPjq9WQoxE1BXdzdLdA"
+            },
+            "app": {
+              "status": 200,
+              "contentType": "application/json",
+              "body": "{\"ok\":true}"
+            }
+          }
+        ],
+        "expect": [
+          {
+            "status": 200,
+            "appRan": true,
+            "retryAfter": null,
+            "code": null,
+            "decision": null
+          },
+          {
+            "status": 429,
+            "appRan": false,
+            "retryAfter": "120",
+            "code": "reguard.blocked",
+            "decision": null
+          }
+        ]
+      },
+      {
+        "why": "require: no verdict is refused; a preflight passes; a page opens a short grace",
+        "options": {
+          "block": {
+            "require": [
+              "/api/*"
+            ],
+            "requireGraceRequests": 1
+          }
+        },
+        "peer": "127.0.0.1",
+        "steps": [
+          {
+            "path": "/api/items",
+            "app": {
+              "status": 200,
+              "contentType": "application/json",
+              "body": "{\"ok\":true}"
+            }
+          },
+          {
+            "method": "OPTIONS",
+            "path": "/api/items",
+            "headers": {
+              "access-control-request-method": "POST",
+              "origin": "https://app.example"
+            },
+            "app": {
+              "status": 204,
+              "contentType": "text/plain",
+              "body": ""
+            }
+          },
+          {
+            "path": "/",
+            "headers": {
+              "accept": "text/html"
+            },
+            "app": {
+              "status": 200,
+              "contentType": "text/html",
+              "body": "<html><head></head><body>p</body></html>"
+            }
+          },
+          {
+            "path": "/api/items",
+            "app": {
+              "status": 200,
+              "contentType": "application/json",
+              "body": "{\"ok\":true}"
+            }
+          },
+          {
+            "path": "/api/items",
+            "app": {
+              "status": 200,
+              "contentType": "application/json",
+              "body": "{\"ok\":true}"
+            }
+          }
+        ],
+        "expect": [
+          {
+            "status": 429,
+            "appRan": false,
+            "retryAfter": "5",
+            "code": "reguard.require",
+            "decision": null
+          },
+          {
+            "status": 204,
+            "appRan": true,
+            "retryAfter": null,
+            "code": null,
+            "decision": null
+          },
+          {
+            "status": 200,
+            "appRan": true,
+            "retryAfter": null,
+            "code": null,
+            "decision": null
+          },
+          {
+            "status": 200,
+            "appRan": true,
+            "retryAfter": null,
+            "code": null,
+            "decision": null
+          },
+          {
+            "status": 429,
+            "appRan": false,
+            "retryAfter": "5",
+            "code": "reguard.require",
+            "decision": null
+          }
+        ]
+      },
+      {
+        "why": "encoded paths: require and source maps see the decoded path",
+        "options": {
+          "block": {
+            "require": [
+              "/api/*"
+            ]
+          }
+        },
+        "peer": "127.0.0.1",
+        "steps": [
+          {
+            "path": "/%61pi/items",
+            "app": {
+              "status": 200,
+              "contentType": "application/json",
+              "body": "{\"ok\":true}"
+            }
+          },
+          {
+            "path": "/static/app.js%2Emap",
+            "app": {
+              "status": 200,
+              "contentType": "application/json",
+              "body": "{\"ok\":true}"
+            }
+          }
+        ],
+        "expect": [
+          {
+            "status": 429,
+            "appRan": false,
+            "retryAfter": "5",
+            "code": "reguard.require",
+            "decision": null
+          },
+          {
+            "status": 404,
+            "appRan": false,
+            "retryAfter": null,
+            "code": null,
+            "decision": null
+          }
+        ]
+      },
+      {
+        "why": "pace: pages per resolved address (rotating the left of X-Forwarded-For doesn't help); JSON and internal calls never count",
+        "options": {
+          "block": {
+            "pace": {
+              "documents": {
+                "burst": 2,
+                "perSecond": 0.001
+              }
+            }
+          }
+        },
+        "peer": "127.0.0.1",
+        "steps": [
+          {
+            "path": "/docs/1",
+            "headers": {
+              "x-forwarded-for": "6.6.6.1, 203.0.113.60"
+            },
+            "app": {
+              "status": 200,
+              "contentType": "text/html",
+              "body": "<html><head></head><body>p</body></html>"
+            }
+          },
+          {
+            "path": "/docs/2",
+            "headers": {
+              "x-forwarded-for": "6.6.6.2, 203.0.113.60"
+            },
+            "app": {
+              "status": 200,
+              "contentType": "text/html",
+              "body": "<html><head></head><body>p</body></html>"
+            }
+          },
+          {
+            "path": "/docs/3",
+            "headers": {
+              "x-forwarded-for": "6.6.6.3, 203.0.113.60"
+            },
+            "app": {
+              "status": 200,
+              "contentType": "text/html",
+              "body": "<html><head></head><body>p</body></html>"
+            }
+          },
+          {
+            "path": "/v1/a",
+            "headers": {
+              "x-forwarded-for": "203.0.113.61"
+            },
+            "app": {
+              "status": 200,
+              "contentType": "application/json",
+              "body": "{\"ok\":true}"
+            }
+          },
+          {
+            "path": "/v1/b",
+            "headers": {
+              "x-forwarded-for": "203.0.113.61"
+            },
+            "app": {
+              "status": 200,
+              "contentType": "application/json",
+              "body": "{\"ok\":true}"
+            }
+          },
+          {
+            "path": "/v1/c",
+            "headers": {
+              "x-forwarded-for": "203.0.113.61"
+            },
+            "app": {
+              "status": 200,
+              "contentType": "application/json",
+              "body": "{\"ok\":true}"
+            }
+          },
+          {
+            "path": "/docs/4",
+            "app": {
+              "status": 200,
+              "contentType": "text/html",
+              "body": "<html><head></head><body>p</body></html>"
+            }
+          },
+          {
+            "path": "/docs/5",
+            "app": {
+              "status": 200,
+              "contentType": "text/html",
+              "body": "<html><head></head><body>p</body></html>"
+            }
+          },
+          {
+            "path": "/docs/6",
+            "app": {
+              "status": 200,
+              "contentType": "text/html",
+              "body": "<html><head></head><body>p</body></html>"
+            }
+          }
+        ],
+        "expect": [
+          {
+            "status": 200,
+            "appRan": true,
+            "retryAfter": null,
+            "code": null,
+            "decision": null
+          },
+          {
+            "status": 200,
+            "appRan": true,
+            "retryAfter": null,
+            "code": null,
+            "decision": null
+          },
+          {
+            "status": 429,
+            "appRan": false,
+            "retryAfter": "2",
+            "code": "reguard.pace",
+            "decision": null
+          },
+          {
+            "status": 200,
+            "appRan": true,
+            "retryAfter": null,
+            "code": null,
+            "decision": null
+          },
+          {
+            "status": 200,
+            "appRan": true,
+            "retryAfter": null,
+            "code": null,
+            "decision": null
+          },
+          {
+            "status": 200,
+            "appRan": true,
+            "retryAfter": null,
+            "code": null,
+            "decision": null
+          },
+          {
+            "status": 200,
+            "appRan": true,
+            "retryAfter": null,
+            "code": null,
+            "decision": null
+          },
+          {
+            "status": 200,
+            "appRan": true,
+            "retryAfter": null,
+            "code": null,
+            "decision": null
+          },
+          {
+            "status": 200,
+            "appRan": true,
+            "retryAfter": null,
+            "code": null,
+            "decision": null
+          }
+        ]
+      },
+      {
+        "why": "allow: exempt when both forms match",
+        "options": {
+          "block": {
+            "allow": [
+              "/webhooks/*"
+            ]
+          }
+        },
+        "peer": "127.0.0.1",
+        "steps": [
+          {
+            "path": "/webhooks/stripe",
+            "headers": {
+              "cookie": "_s=sid_scn_0123456789ab; _sv=v1.eyJ2IjoxLCJzaWQiOiJzaWRfc2NuXzAxMjM0NTY3ODlhYiIsInNpdGUiOiJzaXRlX3ZlYzEiLCJvdXRjb21lIjoicmV2aWV3IiwiY2xhaW1zIjpbeyJydWxlIjoiZXh0cmFjdGlvbi5jbGFpbS54IiwibGFiZWwiOiJ1bmF1dGhvcml6ZWRfZXh0cmFjdGlvbiIsInN0YWdlIjoiY2FuZGlkYXRlIn1dLCJleHAiOjQxMDI0NDQ4MDAwMDB9.gTaK4O71RPUsVULr3wRTGSv7HC3pIbP4avBZ8gOqHzE"
+            },
+            "app": {
+              "status": 200,
+              "contentType": "application/json",
+              "body": "{\"ok\":true}"
+            }
+          },
+          {
+            "path": "/webhooks/..%2Fapi/x",
+            "headers": {
+              "cookie": "_s=sid_scn_0123456789ab; _sv=v1.eyJ2IjoxLCJzaWQiOiJzaWRfc2NuXzAxMjM0NTY3ODlhYiIsInNpdGUiOiJzaXRlX3ZlYzEiLCJvdXRjb21lIjoicmV2aWV3IiwiY2xhaW1zIjpbeyJydWxlIjoiZXh0cmFjdGlvbi5jbGFpbS54IiwibGFiZWwiOiJ1bmF1dGhvcml6ZWRfZXh0cmFjdGlvbiIsInN0YWdlIjoiY2FuZGlkYXRlIn1dLCJleHAiOjQxMDI0NDQ4MDAwMDB9.gTaK4O71RPUsVULr3wRTGSv7HC3pIbP4avBZ8gOqHzE"
+            },
+            "app": {
+              "status": 200,
+              "contentType": "application/json",
+              "body": "{\"ok\":true}"
+            }
+          }
+        ],
+        "expect": [
+          {
+            "status": 200,
+            "appRan": true,
+            "retryAfter": null,
+            "code": null,
+            "decision": null
+          },
+          {
+            "status": 429,
+            "appRan": false,
+            "retryAfter": "120",
+            "code": "reguard.blocked",
+            "decision": null
+          }
+        ]
+      },
+      {
+        "why": "a full dry run serves source maps",
+        "options": {
+          "block": {
+            "dryRun": true
+          }
+        },
+        "peer": "127.0.0.1",
+        "steps": [
+          {
+            "path": "/static/app.js.map",
+            "app": {
+              "status": 200,
+              "contentType": "application/json",
+              "body": "{\"ok\":true}"
+            }
+          }
+        ],
+        "expect": [
+          {
+            "status": 200,
+            "appRan": true,
+            "retryAfter": null,
+            "code": null,
+            "decision": null
+          }
+        ]
+      },
+      {
+        "why": "a dry-run pace decision never stops an enforced flagged one on the same request",
+        "options": {
+          "block": {
+            "dryRun": [
+              "pace"
+            ],
+            "pace": {
+              "documents": {
+                "burst": 1,
+                "perSecond": 0.001
+              }
+            }
+          }
+        },
+        "peer": "127.0.0.1",
+        "steps": [
+          {
+            "path": "/docs/x",
+            "headers": {
+              "x-forwarded-for": "203.0.113.63"
+            },
+            "app": {
+              "status": 200,
+              "contentType": "text/html",
+              "body": "<html><head></head><body>p</body></html>"
+            }
+          },
+          {
+            "path": "/docs/y",
+            "headers": {
+              "x-forwarded-for": "203.0.113.63",
+              "cookie": "_s=sid_scn_0123456789ab; _sv=v1.eyJ2IjoxLCJzaWQiOiJzaWRfc2NuXzAxMjM0NTY3ODlhYiIsInNpdGUiOiJzaXRlX3ZlYzEiLCJvdXRjb21lIjoicmV2aWV3IiwiY2xhaW1zIjpbeyJydWxlIjoiZXh0cmFjdGlvbi5jbGFpbS54IiwibGFiZWwiOiJ1bmF1dGhvcml6ZWRfZXh0cmFjdGlvbiIsInN0YWdlIjoiY2FuZGlkYXRlIn1dLCJleHAiOjQxMDI0NDQ4MDAwMDB9.gTaK4O71RPUsVULr3wRTGSv7HC3pIbP4avBZ8gOqHzE"
+            },
+            "app": {
+              "status": 200,
+              "contentType": "text/html",
+              "body": "<html><head></head><body>p</body></html>"
+            }
+          },
+          {
+            "path": "/docs/z",
+            "headers": {
+              "x-forwarded-for": "203.0.113.63"
+            },
+            "app": {
+              "status": 200,
+              "contentType": "text/html",
+              "body": "<html><head></head><body>p</body></html>"
+            }
+          }
+        ],
+        "expect": [
+          {
+            "status": 200,
+            "appRan": true,
+            "retryAfter": null,
+            "code": null,
+            "decision": null
+          },
+          {
+            "status": 429,
+            "appRan": false,
+            "retryAfter": "120",
+            "code": "reguard.blocked",
+            "decision": null
+          },
+          {
+            "status": 200,
+            "appRan": true,
+            "retryAfter": null,
+            "code": null,
+            "decision": {
+              "reason": "pace",
+              "dryRun": true
+            }
+          }
+        ]
+      },
+      {
+        "why": "dry run for pace only",
+        "options": {
+          "block": {
+            "dryRun": [
+              "pace"
+            ],
+            "pace": {
+              "documents": {
+                "burst": 1,
+                "perSecond": 0.001
+              }
+            }
+          }
+        },
+        "peer": "127.0.0.1",
+        "steps": [
+          {
+            "path": "/docs/a",
+            "headers": {
+              "x-forwarded-for": "203.0.113.62"
+            },
+            "app": {
+              "status": 200,
+              "contentType": "text/html",
+              "body": "<html><head></head><body>p</body></html>"
+            }
+          },
+          {
+            "path": "/docs/b",
+            "headers": {
+              "x-forwarded-for": "203.0.113.62"
+            },
+            "app": {
+              "status": 200,
+              "contentType": "text/html",
+              "body": "<html><head></head><body>p</body></html>"
+            }
+          }
+        ],
+        "expect": [
+          {
+            "status": 200,
+            "appRan": true,
+            "retryAfter": null,
+            "code": null,
+            "decision": null
+          },
+          {
+            "status": 200,
+            "appRan": true,
+            "retryAfter": null,
+            "code": null,
+            "decision": {
+              "reason": "pace",
+              "dryRun": true
+            }
+          }
+        ]
+      }
+    ]
   }
 }

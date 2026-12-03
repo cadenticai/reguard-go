@@ -3,20 +3,27 @@
 // tells your server, so you can slow them down. Normal visitors see nothing.
 //
 // Put your site key in the environment as REGUARD_KEY (copy it from https://reguard.site/app/),
-// then wrap your handler:
+// then wrap your handler, and close Reguard after the server on shutdown:
 //
-//	rg := reguard.New(reguard.Options{})
-//	defer rg.Close(context.Background())
-//	http.ListenAndServe(":8080", rg.Handler(mux))
+//	rg, err := reguard.New(reguard.Options{})
+//	if err != nil {
+//		log.Fatal(err) // a *reguard.ConfigError names the option
+//	}
+//	srv := &http.Server{Addr: ":8080", Handler: rg.Handler(mux)}
+//	go srv.ListenAndServe()
+//	// ... on SIGTERM:
+//	_ = srv.Shutdown(ctx) // stop taking requests, finish the ones in flight
+//	_ = rg.Close(ctx)     // then send the last summaries
 //
 // The middleware serves /_s/* (the browser script and its reports) from your own domain, adds the
-// script tag to your HTML pages, puts each visitor's verified verdict on the request context
-// (read it with FromRequest), and sends Reguard short request summaries: keyed hashes and coarse
-// shapes, never values. Addresses are sent only as a keyed hash. With no REGUARD_KEY it passes
-// everything through, so local development keeps working.
+// script tag to your HTML pages, puts each visitor's verdict on the request context (FromRequest;
+// in a dry run, DecisionFromRequest), and sends Reguard short request summaries: keyed hashes and
+// coarse shapes, never values. Addresses are sent only as a keyed hash. With Block it also answers
+// flagged visitors, routes that need a live page (Block.Require) and clients faster than a person.
+// With no REGUARD_KEY it passes everything through, so local development keeps working.
 //
 // It never panics into your handler and never delays a response: summaries are queued and sent in
-// the background.
+// the background. Package reguardtest makes verdicts for your own tests.
 //
 // Full guide, verdicts, blocking and privacy: https://reguard.site/docs/
 package reguard

@@ -3,6 +3,7 @@ package reguard
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"io"
 	"net"
 	"net/http"
@@ -12,14 +13,16 @@ import (
 
 // responseWriter sits between your handler and the real ResponseWriter: it drops SourceMap headers
 // (with source maps denied), adds the script tag after <head> in HTML pages, notes the status and
-// the bytes sent, and opens a page's grace (Block.Require) as its headers go out. Flush, Hijack and
-// http.ResponseController keep working through it.
+// the bytes sent, and runs what has to happen as the headers go out (a page's grace for
+// Block.Require, a pace token for a page). Flush, Hijack, CloseNotify and http.ResponseController
+// keep working through it.
 type responseWriter struct {
 	w       http.ResponseWriter
 	rg      *Reguard
 	req     *http.Request
 	target  string
 	started int64
+	addr    resolvedAddress
 
 	status      int
 	wroteHeader bool
@@ -27,16 +30,18 @@ type responseWriter struct {
 	hijacked    bool
 	bytes       int64
 
-	track bool
-	body  *bodyCapture
-	pace  string
+	track    bool
+	body     *bodyCapture
+	pace     PaceKind
+	decision *Decision
 
 	stripMaps    bool
 	injectWanted bool
 	mode         int
 	held         []byte
+	tag          []byte
 
-	onHeaders   func(status int, contentType string)
+	onHeaders   []func(status int, contentType string)
 	afterFinish []func(status int)
 }
 
@@ -81,7 +86,7 @@ func (rw *responseWriter) WriteHeader(code int) {
 			}
 		}
 	}
-	if rw.injectWanted && rw.needsSniff(code) {
+	if (rw.injectWanted || len(rw.onHeaders) > 0) && rw.needsSniff(code) {
 		rw.mode = modeSniff
 		return
 	}
@@ -109,10 +114,10 @@ func (rw *responseWriter) commit() {
 	rw.committed = true
 	h := rw.w.Header()
 	rw.decide()
-	if rw.onHeaders != nil {
+	for _, f := range rw.onHeaders {
 		func() {
-			defer func() { _ = recover() }()
-			rw.onHeaders(rw.status, h.Get("Content-Type"))
+			defer func() { _ = recover() }() // never into the app's response
+			f(rw.status, h.Get("Content-Type"))
 		}()
 	}
 	rw.w.WriteHeader(rw.status)
@@ -141,6 +146,8 @@ func (rw *responseWriter) decide() {
 			delete(h, k)
 		}
 	}
+	// A page whose Content-Security-Policy allows scripts by nonce gets the tag with that nonce.
+	rw.tag = []byte(renderScriptTag(rw.rg.tags, cspNonce(strings.Join(h.Values("Content-Security-Policy"), ", "))))
 }
 
 // endSniff types the held start of the body like net/http, then sends it on its way.
@@ -232,7 +239,7 @@ func (rw *responseWriter) release(final bool) []byte {
 	if at == -1 {
 		return buf
 	}
-	tag := rw.rg.tag
+	tag := rw.tag
 	out := make([]byte, 0, len(buf)+len(tag))
 	out = append(out, buf[:at]...)
 	out = append(out, tag...)
@@ -323,21 +330,16 @@ func (rw *responseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return conn, brw, err
 }
 
-// answer writes Reguard's own short answer (pace, block).
-func (rw *responseWriter) answer(status int, retryAfter string, page bool, pageType, pageBody, jsonBody string) {
-	h := rw.Header()
-	h.Set("Retry-After", retryAfter)
-	h.Set("Cache-Control", "no-store")
-	body := jsonBody
-	if page {
-		h.Set("Content-Type", pageType)
-		body = pageBody
-	} else {
-		h.Set("Content-Type", "application/json")
+// CloseNotify tells streaming handlers (gin's c.Stream, for one) that the client went away: it is
+// the real writer's when it has one, else it fires when the request's context ends.
+// (http.CloseNotifier is deprecated, but frameworks still call it.)
+func (rw *responseWriter) CloseNotify() <-chan bool {
+	if cn, ok := rw.w.(http.CloseNotifier); ok {
+		return cn.CloseNotify()
 	}
-	h.Del("Content-Length")
-	rw.WriteHeader(status)
-	_, _ = rw.Write([]byte(body))
+	ch := make(chan bool, 1)
+	context.AfterFunc(rw.req.Context(), func() { ch <- true })
+	return ch
 }
 
 // bodyCapture keeps the first 64 KB of what your handler reads from the request body, for the

@@ -14,8 +14,12 @@ import (
 // keyed hash (to count distinct values), a coarse shape and a few probe flags. The same rules as
 // the Node SDK and the collector, so all of them describe a request alike.
 
-// jsSpace is JavaScript's \s (Go's \s is ASCII only).
-const jsSpace = `[\t\n\v\f\r \x{00a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}\x{feff}]`
+// jsSpaceChars are JavaScript's \s characters, for use inside a class; jsSpace is \s itself (Go's
+// \s is ASCII only).
+const (
+	jsSpaceChars = `\t\n\v\f\r \x{00a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}\x{feff}`
+	jsSpace      = `[` + jsSpaceChars + `]`
+)
 
 type paramDesc struct {
 	H        string `json:"h"`
@@ -60,7 +64,7 @@ var (
 	hexRe      = regexp.MustCompile(`^[0-9a-fA-F]{16,}$`)
 	idCharsRe  = regexp.MustCompile(`^[a-zA-Z0-9_-]{16,}$`)
 	emailSegRe = regexp.MustCompile(`@|%40`)
-	emailRe    = regexp.MustCompile(`^[^@` + jsSpace[1:len(jsSpace)-1] + `]+@[^@` + jsSpace[1:len(jsSpace)-1] + `]+\.[^@` + jsSpace[1:len(jsSpace)-1] + `]+$`)
+	emailRe    = regexp.MustCompile(`^[^@` + jsSpaceChars + `]+@[^@` + jsSpaceChars + `]+\.[^@` + jsSpaceChars + `]+$`)
 	slugRe     = regexp.MustCompile(`^[a-zA-Z0-9]+(?:[-_.][a-zA-Z0-9]+)+$`)
 	wordRe     = regexp.MustCompile(`^[\p{L}\p{N}]+$`)
 )

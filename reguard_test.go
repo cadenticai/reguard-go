@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -28,7 +29,7 @@ const (
 
 var sidA = strings.Repeat("a", 24)
 
-func sign(t *testing.T, p map[string]any) string {
+func signed(t *testing.T, p map[string]any) string {
 	t.Helper()
 	body, err := json.Marshal(p)
 	if err != nil {
@@ -50,10 +51,10 @@ func payload(over map[string]any) map[string]any {
 	return p
 }
 
-func flaggedCookie(t *testing.T) string { return "_s=" + sidA + "; _sv=" + sign(t, payload(nil)) }
+func flaggedCookie(t *testing.T) string { return "_s=" + sidA + "; _sv=" + signed(t, payload(nil)) }
 
 func freshCookie(t *testing.T, sid string) string {
-	return "_s=" + sid + "; _sv=" + sign(t, payload(map[string]any{"sid": sid, "claims": []any{}, "exp": time.Now().UnixMilli() + 10*60_000}))
+	return "_s=" + sid + "; _sv=" + signed(t, payload(map[string]any{"sid": sid, "claims": []any{}, "exp": time.Now().UnixMilli() + 10*60_000}))
 }
 
 // testCollector stands in for api.reguard.site and records what reaches it.
@@ -102,6 +103,13 @@ func newTestCollector(t *testing.T) *testCollector {
 	}))
 	t.Cleanup(c.Close)
 	return c
+}
+
+// answer sets how /_s/v1/server answers from now on.
+func (c *testCollector) answer(code int, reply any) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.serverCode, c.serverReply = code, reply
 }
 
 func (c *testCollector) find(path string) []seenRequest {
@@ -154,6 +162,22 @@ func allEvents(t *testing.T, c *testCollector) []map[string]any {
 	return out
 }
 
+// mustNew is New for options a test knows are right.
+func mustNew(t *testing.T, opts Options) *Reguard {
+	t.Helper()
+	if opts.Logger == nil {
+		opts.Logger = quiet
+	}
+	rg, err := New(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rg
+}
+
+// quiet is a logger that drops everything (tests that read the log make their own).
+var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
+
 // app serves handler behind the middleware; it returns the base URL and the middleware.
 func app(t *testing.T, col *testCollector, opts Options, handler http.HandlerFunc) (string, *Reguard) {
 	t.Helper()
@@ -163,7 +187,7 @@ func app(t *testing.T, col *testCollector, opts Options, handler http.HandlerFun
 	if opts.Collector == "" {
 		opts.Collector = col.URL
 	}
-	rg := New(opts)
+	rg := mustNew(t, opts)
 	srv := httptest.NewServer(rg.Handler(handler))
 	t.Cleanup(func() {
 		srv.Close()
@@ -219,6 +243,50 @@ func until(ok func() bool) {
 }
 
 var browser = map[string]string{"sec-fetch-dest": "document", "sec-fetch-mode": "navigate", "accept": "text/html"}
+
+// with is headers plus more headers.
+func with(h map[string]string, more ...string) map[string]string {
+	out := map[string]string{}
+	for k, v := range h {
+		out[k] = v
+	}
+	for i := 0; i+1 < len(more); i += 2 {
+		out[more[i]] = more[i+1]
+	}
+	return out
+}
+
+// logSink is a slog.Handler that keeps each line as "LEVEL message" (the background sender's
+// lines too).
+type logSink struct {
+	level slog.Level
+	mu    sync.Mutex
+	lines []string
+}
+
+func (s *logSink) Enabled(_ context.Context, l slog.Level) bool { return l >= s.level }
+
+func (s *logSink) Handle(_ context.Context, r slog.Record) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lines = append(s.lines, r.Level.String()+" "+r.Message)
+	return nil
+}
+
+func (s *logSink) WithAttrs([]slog.Attr) slog.Handler { return s }
+func (s *logSink) WithGroup(string) slog.Handler      { return s }
+
+func (s *logSink) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return strings.Join(s.lines, "\n")
+}
+
+// logger is a logger writing here, showing level and above.
+func (s *logSink) logger(level slog.Level) *slog.Logger {
+	s.level = level
+	return slog.New(s)
+}
 
 // ---------------------------------------------------------------------------------------------
 
@@ -279,14 +347,14 @@ func TestServingReguardPaths(t *testing.T) {
 }
 
 func TestProxyFailures(t *testing.T) {
-	rg := New(Options{Key: testKey, Collector: "http://127.0.0.1:9", NoForward: true})
+	rg := mustNew(t, Options{Key: testKey, Collector: "http://127.0.0.1:9", Collect: Collect{NoRequests: true}})
 	srv := httptest.NewServer(rg.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("app")) })))
 	defer srv.Close()
 	if r := get(t, srv.URL+"/_s/sdk.js", nil); r.status != 502 {
 		t.Errorf("unreachable: %d", r.status)
 	}
 	col := newTestCollector(t)
-	base, _ := app(t, col, Options{NoForward: true}, nil)
+	base, _ := app(t, col, Options{Collect: Collect{NoRequests: true}}, nil)
 	if r := do(t, "POST", base+"/_s/v1/beacon", nil, strings.Repeat("x", proxyBodyLimit+1)); r.status != 413 {
 		t.Errorf("over 1 MiB: %d", r.status)
 	}
@@ -397,7 +465,7 @@ func TestVerdicts(t *testing.T) {
 		mu.Unlock()
 	})
 	get(t, base, map[string]string{"cookie": flaggedCookie(t)})
-	if len(got) != 2 || got[0] == nil || got[0].Sid != sidA || !got[0].IsFlagged() || got[0].Flagged([]string{"rea"}, "") || got[0] != got[1] {
+	if len(got) != 2 || got[0] == nil || got[0].Sid != sidA || !got[0].IsFlagged() || got[0].Flagged([]Label{LabelREA}, "") || got[0] != got[1] {
 		t.Fatalf("verified verdict: %+v", got)
 	}
 	if got[0].Flagged(nil, "alert") {
@@ -406,7 +474,7 @@ func TestVerdicts(t *testing.T) {
 	got = nil
 	get(t, base, map[string]string{"cookie": "_s=" + sidA + "; _sv=v1.forged.sig"})
 	get(t, base, nil)
-	get(t, base, map[string]string{"cookie": "_s=other; _sv=" + sign(t, payload(nil))})
+	get(t, base, map[string]string{"cookie": "_s=other; _sv=" + signed(t, payload(nil))})
 	for i, v := range got {
 		if v != nil {
 			t.Errorf("verdict %d should be nil: %+v", i, v)
@@ -446,11 +514,11 @@ func TestBlocking(t *testing.T) {
 	if r := get(t, base+"/_s/sdk.js", map[string]string{"cookie": cookie}); r.status != 200 {
 		t.Errorf("/_s/* blocked: %d", r.status)
 	}
-	base, _ = app(t, col, Options{Block: &Block{Labels: []string{"rea"}}}, pageOrAPI)
+	base, _ = app(t, col, Options{Block: &Block{Labels: []Label{LabelREA}}}, pageOrAPI)
 	if r := get(t, base, map[string]string{"cookie": cookie}); r.status != 200 {
 		t.Errorf("labels: %d", r.status)
 	}
-	base, _ = app(t, col, Options{Block: &Block{Labels: []string{"unauthorized_extraction"}, Status: 403}}, pageOrAPI)
+	base, _ = app(t, col, Options{Block: &Block{Labels: []Label{LabelUnauthorizedExtraction}, Status: 403}}, pageOrAPI)
 	if r := get(t, base, map[string]string{"cookie": cookie}); r.status != 403 {
 		t.Errorf("status: %d", r.status)
 	}
@@ -464,7 +532,8 @@ func TestBlockingWithoutTheBrowser(t *testing.T) {
 	col := newTestCollector(t)
 	sid := strings.Repeat("b", 24)
 	claim := map[string]string{"rule": "exploration.claim.crawler_plus_enumeration", "label": "automated_exploration", "stage": "candidate"}
-	visitor := visitorHash(testSecret, "127.0.0.1")
+	visitor := visitorHash(testSecret, "203.0.113.40") // visitor flags never apply to your own network
+	public := map[string]string{"x-forwarded-for": "203.0.113.40"}
 	col.serverReply = map[string]any{"applied": 1, "flagged": map[string]any{
 		"sessions": []any{map[string]any{"sid": sid, "claims": []any{claim}}, map[string]any{"sid": 5, "claims": []any{claim}}},
 		"visitors": []any{map[string]any{"visitor": visitor, "claims": []any{claim}}, map[string]any{"visitor": "x", "claims": "nope"}},
@@ -478,17 +547,20 @@ func TestBlockingWithoutTheBrowser(t *testing.T) {
 	if r := get(t, base+"/api/items", map[string]string{"cookie": "_s=" + sid}); r.status != 429 {
 		t.Errorf("flagged session: %d", r.status)
 	}
-	if r := get(t, base+"/api/items", nil); r.status != 429 {
+	if r := get(t, base+"/api/items", public); r.status != 429 {
 		t.Errorf("same visitor without a cookie: %d", r.status)
+	}
+	if r := get(t, base+"/api/items", nil); r.status != 200 {
+		t.Errorf("an internal request is never visitor-flagged: %d", r.status)
 	}
 	if r := get(t, base+"/_s/sdk.js", nil); r.status != 200 {
 		t.Errorf("/_s/*: %d", r.status)
 	}
 	// Someone else behind the same address, with a live clean session: not blocked.
-	if r := get(t, base+"/api/items", map[string]string{"cookie": freshCookie(t, strings.Repeat("c", 24))}); r.status != 200 {
+	if r := get(t, base+"/api/items", map[string]string{"cookie": freshCookie(t, strings.Repeat("c", 24)), "x-forwarded-for": "203.0.113.40"}); r.status != 200 {
 		t.Errorf("neighbour: %d", r.status)
 	}
-	narrow, _ := app(t, col, Options{Block: &Block{Labels: []string{"rea"}}, FlushInterval: 20 * time.Millisecond}, pageOrAPI)
+	narrow, _ := app(t, col, Options{Block: &Block{Labels: []Label{LabelREA}}, FlushInterval: 20 * time.Millisecond}, pageOrAPI)
 	if r := get(t, narrow+"/api/items", map[string]string{"cookie": "_s=" + sid}); r.status != 200 {
 		t.Errorf("narrow labels: %d", r.status)
 	}
@@ -509,7 +581,7 @@ func TestRequire(t *testing.T) {
 	expect("grace 2", get(t, base+"/api/items", nil), 200)
 	expect("grace spent", get(t, base+"/api/items", nil), 429)
 	expect("fresh verdict", get(t, base+"/api/items", map[string]string{"cookie": freshCookie(t, sidA)}), 200)
-	stale := "_s=" + sidA + "; _sv=" + sign(t, payload(map[string]any{"claims": []any{}, "exp": time.Now().UnixMilli() + 10*60_000 - 61_000}))
+	stale := "_s=" + sidA + "; _sv=" + signed(t, payload(map[string]any{"claims": []any{}, "exp": time.Now().UnixMilli() + 10*60_000 - 61_000}))
 	for i := 0; i < 5; i++ {
 		expect("refresh grace", get(t, base+"/api/items", map[string]string{"cookie": stale}), 200)
 	}
@@ -779,7 +851,7 @@ func TestCollect(t *testing.T) {
 
 func TestWithoutAKey(t *testing.T) {
 	t.Setenv("REGUARD_KEY", "")
-	a, b := New(Options{}), New(Options{})
+	a, b := mustNew(t, Options{}), mustNew(t, Options{})
 	if a.Site() != "" || b.Site() != "" {
 		t.Fatal("no key, no site")
 	}
@@ -794,11 +866,11 @@ func TestWithoutAKey(t *testing.T) {
 		t.Error("close/flush without a key")
 	}
 	t.Setenv("REGUARD_KEY", testKey)
-	rg := New(Options{NoForward: true})
+	rg := mustNew(t, Options{Collect: Collect{NoRequests: true}})
 	if rg.Site() != "shop" {
 		t.Errorf("REGUARD_KEY: %q", rg.Site())
 	}
-	if New(Options{Key: "bare_secret"}).Site() != "" {
+	if mustNew(t, Options{Key: "bare_secret"}).Site() != "" {
 		t.Error("a key without a site passes through")
 	}
 }
@@ -817,26 +889,30 @@ func TestPace(t *testing.T) {
 			_, _ = w.Write([]byte("<html><head></head><body>page</body></html>"))
 		}
 	}
+	public := map[string]string{"x-forwarded-for": "203.0.113.50"}
 	t.Run("documents", func(t *testing.T) {
 		col := newTestCollector(t)
 		base, _ := app(t, col, Options{Block: &Block{Pace: &Pace{Documents: PaceRate{Burst: 3, PerSecond: 0.001}}}, FlushInterval: time.Hour}, paceApp)
 		var statuses []int
 		for i := 0; i < 5; i++ {
-			statuses = append(statuses, get(t, fmt.Sprintf("%s/docs/page-%d", base, i), nil).status)
+			statuses = append(statuses, get(t, fmt.Sprintf("%s/docs/page-%d", base, i), public).status)
 		}
 		if fmt.Sprint(statuses) != "[200 200 200 429 429]" {
 			t.Fatalf("statuses: %v", statuses)
 		}
-		r := get(t, base+"/docs/page-9", nil)
-		if r.header.Get("Retry-After") != "2" || !strings.Contains(r.body, "Slow down") || r.header.Get("Content-Type") != "application/json" {
+		r := get(t, base+"/docs/page-9", public)
+		if r.header.Get("Retry-After") != "2" || !strings.Contains(r.body, "Slow down") || r.header.Get("Content-Type") != "application/json" || !strings.Contains(r.body, `"code":"reguard.pace"`) {
 			t.Errorf("paced answer: %v %q", r.header, r.body)
 		}
 		for i := 0; i < 6; i++ {
-			if r := get(t, fmt.Sprintf("%s/docs/b-%d", base, i), browser); r.status != 200 {
+			if r := get(t, fmt.Sprintf("%s/docs/b-%d", base, i), with(browser, "x-forwarded-for", "203.0.113.50")); r.status != 200 {
 				t.Errorf("browser paced: %d", r.status)
 			}
-			if r := get(t, fmt.Sprintf("%s/docs/g-%d", base, i), map[string]string{"user-agent": "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"}); r.status != 200 {
+			if r := get(t, fmt.Sprintf("%s/docs/g-%d", base, i), map[string]string{"user-agent": "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)", "x-forwarded-for": "203.0.113.50"}); r.status != 200 {
 				t.Errorf("googlebot paced: %d", r.status)
+			}
+			if r := get(t, fmt.Sprintf("%s/docs/i-%d", base, i), nil); r.status != 200 {
+				t.Errorf("an internal request paced: %d", r.status)
 			}
 		}
 		// Reguard hears about it at once, without waiting for the (here: hour-long) tick.
@@ -855,31 +931,32 @@ func TestPace(t *testing.T) {
 				break
 			}
 		}
-		if paced == nil || paced["pace"] != "document" || paced["status"] != 429.0 || paced["visitor"] == nil {
+		if paced == nil || paced["pace"] != "document" || paced["status"] != 429.0 || paced["visitor"] == nil || fmt.Sprint(paced["decision"]) != "map[dryRun:false reason:pace]" {
 			t.Errorf("paced event: %v", paced)
 		}
 	})
 	t.Run("not found", func(t *testing.T) {
 		col := newTestCollector(t)
 		base, _ := app(t, col, Options{Block: &Block{Pace: &Pace{NotFound: PaceRate{Burst: 2, PerSecond: 0.001}}}}, paceApp)
+		nav := with(browser, "x-forwarded-for", "203.0.113.50")
 		for i := 0; i < 4; i++ {
-			if r := get(t, fmt.Sprintf("%s/missing/b-%d", base, i), browser); r.status != 404 {
+			if r := get(t, fmt.Sprintf("%s/missing/b-%d", base, i), nav); r.status != 404 {
 				t.Errorf("browser miss: %d", r.status)
 			}
 		}
-		if r := get(t, base+"/docs/ok", browser); r.status != 200 {
+		if r := get(t, base+"/docs/ok", nav); r.status != 200 {
 			t.Errorf("browser: %d", r.status)
 		}
 		for _, p := range []string{"a", "b", "c"} {
-			if r := get(t, base+"/missing/"+p, nil); r.status != 404 {
+			if r := get(t, base+"/missing/"+p, public); r.status != 404 {
 				t.Errorf("miss %s: %d", p, r.status)
 			}
 		}
 		time.Sleep(20 * time.Millisecond)
-		if r := get(t, base+"/docs/ok", nil); r.status != 429 {
+		if r := get(t, base+"/docs/ok", public); r.status != 429 {
 			t.Errorf("cooling down: %d", r.status)
 		}
-		if r := get(t, base+"/docs/ok", browser); r.status != 200 {
+		if r := get(t, base+"/docs/ok", nav); r.status != 200 {
 			t.Errorf("a browser at the same address: %d", r.status)
 		}
 	})
@@ -889,15 +966,15 @@ func TestPace(t *testing.T) {
 		fresh := freshCookie(t, sidA)
 		var statuses []int
 		for i := 0; i < 5; i++ {
-			statuses = append(statuses, get(t, fmt.Sprintf("%s/api/items/%d", base, i), map[string]string{"cookie": fresh, "sec-fetch-dest": "empty"}).status)
+			statuses = append(statuses, get(t, fmt.Sprintf("%s/api/items/%d", base, i), map[string]string{"cookie": fresh, "sec-fetch-dest": "empty", "x-forwarded-for": "203.0.113.50"}).status)
 		}
 		if fmt.Sprint(statuses) != "[200 200 200 429 429]" {
 			t.Errorf("statuses: %v", statuses)
 		}
-		if r := get(t, base+"/api/items/1", map[string]string{"cookie": freshCookie(t, strings.Repeat("d", 24)), "sec-fetch-dest": "empty"}); r.status != 200 {
+		if r := get(t, base+"/api/items/1", map[string]string{"cookie": freshCookie(t, strings.Repeat("d", 24)), "sec-fetch-dest": "empty", "x-forwarded-for": "203.0.113.50"}); r.status != 200 {
 			t.Errorf("another page session: %d", r.status)
 		}
-		if r := get(t, base+"/docs/x", browser); r.status != 200 {
+		if r := get(t, base+"/docs/x", with(browser, "x-forwarded-for", "203.0.113.50")); r.status != 200 {
 			t.Errorf("pages aren't API calls: %d", r.status)
 		}
 	})
@@ -905,7 +982,7 @@ func TestPace(t *testing.T) {
 		col := newTestCollector(t)
 		off, _ := app(t, col, Options{Block: &Block{NoPace: true}}, paceApp)
 		for i := 0; i < 40; i++ {
-			if r := get(t, fmt.Sprintf("%s/docs/p-%d", off, i), nil); r.status != 200 {
+			if r := get(t, fmt.Sprintf("%s/docs/p-%d", off, i), public); r.status != 200 {
 				t.Fatalf("NoPace: %d", r.status)
 			}
 		}
@@ -918,7 +995,7 @@ func TestPace(t *testing.T) {
 			wg.Add(1)
 			go func(i int) {
 				defer wg.Done()
-				if r := get(t, fmt.Sprintf("%s/api/w/%d", base, i), map[string]string{"cookie": fresh, "sec-fetch-dest": "empty"}); r.status != 200 {
+				if r := get(t, fmt.Sprintf("%s/api/w/%d", base, i), map[string]string{"cookie": fresh, "sec-fetch-dest": "empty", "x-forwarded-for": "203.0.113.50"}); r.status != 200 {
 					mu.Lock()
 					bad++
 					mu.Unlock()
@@ -1048,7 +1125,7 @@ func TestFlusherAndHijacker(t *testing.T) {
 func TestStreamingPageFlushesAfterHead(t *testing.T) {
 	col := newTestCollector(t)
 	release := make(chan struct{})
-	base, _ := app(t, col, Options{NoForward: true}, func(w http.ResponseWriter, r *http.Request) {
+	base, _ := app(t, col, Options{Collect: Collect{NoRequests: true}}, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
 		_, _ = w.Write([]byte("<html><head><title>s</title></head><body>shell"))
 		w.(http.Flusher).Flush()
@@ -1074,13 +1151,13 @@ func TestStreamingPageFlushesAfterHead(t *testing.T) {
 
 func TestNoPanicsIntoTheApp(t *testing.T) {
 	col := newTestCollector(t)
-	var errs []error
-	var mu sync.Mutex
+	logs := &logSink{}
 	served := 0
+	var mu sync.Mutex
 	base, _ := app(t, col, Options{
-		Block:   &Block{Require: []string{"/api/*"}},
-		Ignore:  func(p string) bool { panic("broken ignore") },
-		OnError: func(e error) { mu.Lock(); errs = append(errs, e); mu.Unlock() },
+		Block:    &Block{Require: []string{"/api/*"}},
+		IgnoreIf: func(r *http.Request) bool { panic("broken ignore") },
+		Logger:   logs.logger(slog.LevelDebug),
 	}, func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		served++
@@ -1092,8 +1169,8 @@ func TestNoPanicsIntoTheApp(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if served != 1 || len(errs) == 0 {
-		t.Errorf("served %d, errors %v", served, errs)
+	if served != 1 || !strings.Contains(logs.String(), "IgnoreIf panicked (broken ignore): treated as false") {
+		t.Errorf("served %d, log %q", served, logs.String())
 	}
 	for _, tok := range []string{"", "v1", "v1..", "v1.a.b.c", "v2.a.b", "v1.!!!.???"} {
 		if verifyVerdict(testSecret, tok, "shop", "", false, time.Now().UnixMilli()) != nil {

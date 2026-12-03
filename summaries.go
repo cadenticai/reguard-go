@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -26,7 +29,17 @@ type serverEvent struct {
 	Client   eventClient       `json:"client"`
 	Visitor  string            `json:"visitor,omitempty"`
 	Exchange *exchangeDesc     `json:"exchange,omitempty"`
-	Pace     string            `json:"pace,omitempty"`
+	// Pace: Reguard answered (or in a dry run would have) for going faster than a person.
+	Pace PaceKind `json:"pace,omitempty"`
+	// Decision: what Reguard decided, or in a dry run would have.
+	Decision *eventDecision `json:"decision,omitempty"`
+	// Internal: the request came from your own network (no public address): never paced.
+	Internal bool `json:"internal,omitempty"`
+}
+
+type eventDecision struct {
+	Reason Reason `json:"reason"`
+	DryRun bool   `json:"dryRun"`
 }
 
 // eventClient describes the client from its headers. Header order isn't included: net/http
@@ -54,10 +67,8 @@ type serverBatch struct {
 const (
 	maxQueue        = 5000
 	batchSize       = 500
-	refusedBackoff  = 5 * 60_000 // ms: the plan is over its monthly limit
 	pushedTTL       = 10 * 60_000
 	maxPushed       = 50_000
-	batchTimeout    = 30 * time.Second
 	replyLimit      = 1 << 20
 	exchangeBodyCap = 65_536
 )
@@ -69,16 +80,15 @@ func optionalHeader(r *http.Request, name string) *string {
 	return nil
 }
 
-// record queues the summary of a finished request.
-func (rg *Reguard) record(rw *responseWriter) {
+// record queues the summary of a finished request, answered with status.
+func (rg *Reguard) record(rw *responseWriter, status int) {
 	r := rw.req
 	cookies := cookieHeader(r)
 	sid, _ := cookieValue(cookies, sessionCookie)
 	url := rw.target
 	path := pathOf(url)
 	secure := secureRequest(r)
-	status := rw.status
-	if sid == "" && rw.pace == "" {
+	if sid == "" && rw.decision == nil {
 		// Requests without a session can only be grouped by the visitor's address: with addresses
 		// "off" there is nothing to group them by, so they are not sent at all.
 		if !rg.watchSessionless || rg.collect.Addresses == "off" {
@@ -100,10 +110,11 @@ func (rg *Reguard) record(rw *responseWriter) {
 			return
 		}
 	}
-	address := addressOf(r)
+	// Without a session the collector groups requests per visitor: a keyed hash of the address
+	// (none at all when the site keeps addresses to itself).
 	visitor := ""
-	if sid == "" && address != "" && rg.collect.Addresses != "off" {
-		visitor = visitorHash(rg.secret, address)
+	if sid == "" && rw.addr.address != "" && rg.collect.Addresses != "off" {
+		visitor = visitorHash(rg.secret, rw.addr.address)
 	}
 	contentType := rw.w.Header().Get("Content-Type")
 	requestBytes := r.ContentLength
@@ -166,6 +177,10 @@ func (rg *Reguard) record(rw *responseWriter) {
 		Visitor:  visitor,
 		Exchange: exchange,
 		Pace:     rw.pace,
+		Internal: rw.addr.internal,
+	}
+	if d := rw.decision; d != nil {
+		e.Decision = &eventDecision{Reason: d.Reason, DryRun: d.DryRun}
 	}
 	switch rg.collect.Pages {
 	case "masked":
@@ -185,8 +200,8 @@ func (rg *Reguard) record(rw *responseWriter) {
 	}
 	rg.queue = append(rg.queue, e)
 	rg.mu.Unlock()
-	if rw.pace != "" {
-		rg.flushSoon() // going faster than a person: Reguard judges now, not at the next tick
+	if rw.decision != nil {
+		rg.flushSoon() // a decision (a block, going faster than a person): Reguard judges now
 	}
 }
 
@@ -201,15 +216,29 @@ func (rg *Reguard) flushSoon() {
 	}
 }
 
-func (rg *Reguard) loop() {
-	t := time.NewTicker(rg.flushInterval)
-	defer t.Stop()
+// loop sends summaries in the background (on a tick, or at once after a decision) and, in a dry
+// run, logs once a minute what Reguard would have answered.
+func (rg *Reguard) loop(dry bool) {
 	defer close(rg.done)
+	var flushTick, dryTick <-chan time.Time
+	if rg.forward {
+		t := time.NewTicker(rg.flushInterval)
+		defer t.Stop()
+		flushTick = t.C
+	}
+	if dry {
+		t := time.NewTicker(rg.dryInterval)
+		defer t.Stop()
+		dryTick = t.C
+	}
 	for {
 		select {
 		case <-rg.stop:
 			return
-		case <-t.C:
+		case <-dryTick:
+			rg.logDryRun()
+			continue
+		case <-flushTick:
 		case <-rg.kick:
 		}
 		rg.mu.Lock()
@@ -221,18 +250,37 @@ func (rg *Reguard) loop() {
 	}
 }
 
+// logDryRun logs the dry run's decisions since the last time, one line for all of them.
+func (rg *Reguard) logDryRun() {
+	rg.mu.Lock()
+	total := 0
+	var parts []string
+	for _, r := range blockReasons {
+		if n := rg.dryCounts[r]; n > 0 {
+			total += n
+			parts = append(parts, fmt.Sprintf("%s %d", r, n))
+		}
+	}
+	rg.dryCounts = map[Reason]int{}
+	rg.mu.Unlock()
+	if total > 0 {
+		rg.log.info(fmt.Sprintf("dry run: would have answered %d requests in the last minute (%s)", total, strings.Join(parts, ", ")))
+	}
+}
+
 // Flush sends queued summaries now (it waits for a send already under way).
 func (rg *Reguard) Flush(ctx context.Context) error {
-	if rg == nil || rg.site == "" {
+	if rg == nil || !rg.enabled {
 		return nil
 	}
 	rg.flushLocked(ctx)
 	return ctx.Err()
 }
 
-// Close stops the background sender and sends what's queued (e.g. on shutdown).
+// Close stops the background sender and sends what's queued. Call it on shutdown, after the
+// server has stopped taking requests (srv.Shutdown).
 func (rg *Reguard) Close(ctx context.Context) error {
-	if rg == nil || rg.site == "" {
+	if rg == nil || !rg.enabled {
 		return nil
 	}
 	if rg.stop != nil {
@@ -260,7 +308,8 @@ func (rg *Reguard) flushLocked(ctx context.Context) {
 			rg.mu.Unlock()
 			return
 		}
-		if nowMs() < rg.refusedUntil {
+		// Not while paused for the plan's limit, or waiting after the key was rejected.
+		if !rg.health.canSend() {
 			rg.queue = nil
 			rg.mu.Unlock()
 			return
@@ -282,7 +331,10 @@ func (rg *Reguard) flushLocked(ctx context.Context) {
 	}
 }
 
-// send posts one batch; false when Reguard refused summaries (and the queue was dropped).
+// send posts one batch; false when Reguard refused summaries (and the queue was dropped). What it
+// sees is the health that Require's fail-open follows: 2xx ok; 429 paused for an hour; 401/403
+// rejected, retried after 5 minutes; 5xx, timeouts and network errors failing; any other 4xx is
+// logged once and changes nothing.
 func (rg *Reguard) send(ctx context.Context, events []serverEvent) bool {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
@@ -291,9 +343,9 @@ func (rg *Reguard) send(ctx context.Context, events []serverEvent) bool {
 		rg.onError(err)
 		return true
 	}
-	ctx, cancel := context.WithTimeout(ctx, batchTimeout)
+	sendCtx, cancel := context.WithTimeout(ctx, rg.timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rg.collector+"/_s/v1/server", &buf)
+	req, err := http.NewRequestWithContext(sendCtx, http.MethodPost, rg.collector+"/_s/v1/server", &buf)
 	if err != nil {
 		rg.onError(err)
 		return true
@@ -302,29 +354,53 @@ func (rg *Reguard) send(ctx context.Context, events []serverEvent) bool {
 	req.Header.Set("Authorization", "Bearer "+rg.key)
 	res, err := rg.client.Do(req)
 	if err != nil {
+		if ctx.Err() == nil { // not the caller giving up (Flush, Close): Reguard didn't answer
+			reason := err.Error()
+			if errors.Is(err, context.DeadlineExceeded) {
+				reason = fmt.Sprintf("no answer within %v", rg.timeout)
+			}
+			rg.health.failing(reason)
+		}
 		rg.onError(err) // dropped: summaries are best-effort and must never back up the app
 		return true
 	}
 	defer res.Body.Close()
-	if res.StatusCode == http.StatusTooManyRequests {
+	switch code := res.StatusCode; {
+	case code == http.StatusTooManyRequests:
 		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, replyLimit))
-		rg.mu.Lock()
-		rg.refusedUntil = nowMs() + refusedBackoff
-		rg.queue = nil
-		rg.mu.Unlock()
-		rg.onError(fmt.Errorf("collector answered 429 to /v1/server (monthly usage limit): summaries paused for 5 minutes"))
+		rg.health.paused()
+		rg.dropQueue()
+		rg.onError(errors.New("collector answered 429 to /v1/server (monthly usage limit): summaries paused for an hour"))
 		return false
-	}
-	if res.StatusCode < 200 || res.StatusCode > 299 {
+	case code == http.StatusUnauthorized || code == http.StatusForbidden:
 		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, replyLimit))
-		rg.onError(fmt.Errorf("collector answered %d to /v1/server", res.StatusCode))
+		rg.health.rejected(code)
+		rg.dropQueue()
+		rg.onError(fmt.Errorf("collector answered %d to /v1/server: the site key was rejected", code))
+		return false
+	case code >= 500:
+		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, replyLimit))
+		rg.health.failing(fmt.Sprintf("HTTP %d", code))
+		rg.onError(fmt.Errorf("collector answered %d to /v1/server", code))
+		return true
+	case code < 200 || code > 299:
+		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, replyLimit))
+		rg.log.once("server-"+strconv.Itoa(code), slog.LevelError, fmt.Sprintf("Reguard refused a batch of summaries (HTTP %d): please report this with your reguard version", code))
+		rg.onError(fmt.Errorf("collector answered %d to /v1/server", code))
 		return true
 	}
+	rg.health.ok()
 	reply, err := io.ReadAll(io.LimitReader(res.Body, replyLimit))
 	if err == nil {
 		rg.absorb(reply)
 	}
 	return true
+}
+
+func (rg *Reguard) dropQueue() {
+	rg.mu.Lock()
+	rg.queue = nil
+	rg.mu.Unlock()
 }
 
 // absorb keeps the sessions and visitors the collector flagged in its reply to a batch, so
@@ -390,7 +466,7 @@ func parseClaims(raw json.RawMessage) ([]Claim, bool) {
 		if c == nil || !ok1 || !ok2 || !ok3 {
 			return nil, false
 		}
-		claims = append(claims, Claim{Rule: rule, Label: label, Stage: stage})
+		claims = append(claims, Claim{Rule: rule, Label: Label(label), Stage: Stage(stage)})
 	}
 	return claims, true
 }

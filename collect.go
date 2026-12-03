@@ -3,30 +3,9 @@ package reguard
 import (
 	"encoding/json"
 	"fmt"
-	"log"
 	"regexp"
 	"strings"
-	"sync"
 )
-
-// Collect chooses what Reguard receives, from your server and from the browser (the script tag
-// carries the same choices). The zero value is the default.
-type Collect struct {
-	// Pages: "masked" (default) sends page and API addresses with ids, emails and long tokens
-	// replaced; "hashed" sends only a keyed hash of each address and the kind of request; "off"
-	// only the kind of request.
-	Pages string
-	// Addresses: "hashed" (default) sends the visitor's address only as a keyed hash; "off" sends
-	// nothing about it.
-	Addresses string
-	// NoBehavior stops click, key, scroll and pointer timings from the browser.
-	NoBehavior bool
-	// NoRequests stops request summaries from your server (the same as Options.NoForward).
-	NoRequests bool
-	// Skip lists pages Reguard never runs on or reports, e.g. "/account/*" (which also covers
-	// "/account"). `*` matches anything.
-	Skip []string
-}
 
 type collectSettings struct {
 	Pages     string   `json:"pages"`
@@ -79,9 +58,9 @@ func jsonText(v any) string {
 	return string(b)
 }
 
-// resolveCollectValue validates collect settings given as decoded JSON (the same rules as the
-// Node SDK and the browser script): anything not understood is reported through warn and replaced
-// by its default; unknown fields are ignored.
+// resolveCollectValue resolves collect settings given as decoded JSON, leniently, like the browser
+// script and the Node SDK's resolveCollect: anything not understood is reported through warn and
+// replaced by its default; unknown fields are ignored. (New checks Collect strictly first.)
 func resolveCollectValue(input any, warn func(string)) collectSettings {
 	out := defaultCollect()
 	if input == nil {
@@ -178,15 +157,6 @@ func (c Collect) value() map[string]any {
 		m["skip"] = list
 	}
 	return m
-}
-
-var warned sync.Map
-
-// warnOnce logs a message the first time this process sees it.
-func warnOnce(message string) {
-	if _, seen := warned.LoadOrStore(message, true); !seen {
-		log.Printf("[reguard] %s", message)
-	}
 }
 
 // skipMatcher matches skip patterns: `*` matches any characters (slashes included), and a pattern
