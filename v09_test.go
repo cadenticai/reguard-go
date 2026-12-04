@@ -567,7 +567,7 @@ func whSign(t string, macs ...[]byte) string {
 
 func TestVerifyWebhook(t *testing.T) {
 	t.Setenv("REGUARD_WEBHOOK_SECRET", "")
-	const secret = "whsec_test"
+	const secret = "rgwh_test"
 	const ts = int64(1_800_000_000)
 	at := time.Unix(ts, 0)
 	body := []byte(`{"id":"evt_9","type":"visitor.returned","created":1800000000,"site":"shop","data":{"visitor":{"id":"` + vidA + `","caught":true,"labels":["rea"]},"returned":{"visitor":"` + vidB + `","reason":"network_device","gapSeconds":12,"cookieCleared":true}}}`)
@@ -604,7 +604,7 @@ func TestVerifyWebhook(t *testing.T) {
 		if got := code(VerifyWebhook(body, header, "", WithNow(at))); got != "ok" {
 			t.Errorf("from the environment: %s", got)
 		}
-		if got := code(VerifyWebhook(body, header, "whsec_other", WithNow(at))); got != WebhookBadSignature {
+		if got := code(VerifyWebhook(body, header, "rgwh_other", WithNow(at))); got != WebhookBadSignature {
 			t.Errorf("passed: %s", got)
 		}
 	})

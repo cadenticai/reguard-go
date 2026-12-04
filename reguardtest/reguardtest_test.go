@@ -147,11 +147,11 @@ func TestHelpers(t *testing.T) {
 	if err != nil || !strings.HasPrefix(cookie, "_s="+reguardtest.DefaultSID+"; _sv=v1.") {
 		t.Errorf("Cookie: %s %v", cookie, err)
 	}
-	if !regexp.MustCompile(`^t=\d+,v1=[0-9a-f]{64}$`).MatchString(reguardtest.SignWebhook("whsec_test", []byte("{}"), time.Time{})) {
+	if !regexp.MustCompile(`^t=\d+,v1=[0-9a-f]{64}$`).MatchString(reguardtest.SignWebhook("rgwh_test", []byte("{}"), time.Time{})) {
 		t.Error("SignWebhook: not t=…,v1=…")
 	}
 	at := time.Unix(1_800_000_000, 999_000_000) // whole seconds, as the header carries them
-	if got := reguardtest.SignWebhook("whsec_test", []byte("{}"), at); !strings.HasPrefix(got, "t=1800000000,v1=") {
+	if got := reguardtest.SignWebhook("rgwh_test", []byte("{}"), at); !strings.HasPrefix(got, "t=1800000000,v1=") {
 		t.Errorf("SignWebhook at %v: %s", at, got)
 	}
 }
@@ -221,11 +221,11 @@ func ExampleCookie() {
 func ExampleSignWebhook() {
 	body := []byte(`{"id":"evt_1","type":"visitor.caught","created":1800000000,"site":"shop","data":{}}`)
 	req := httptest.NewRequest("POST", "/hooks/reguard", strings.NewReader(string(body)))
-	req.Header.Set("Reguard-Signature", reguardtest.SignWebhook("whsec_test", body, time.Time{})) // signed now
+	req.Header.Set("Reguard-Signature", reguardtest.SignWebhook("rgwh_test", body, time.Time{})) // signed now
 
 	// In your handler:
 	raw, _ := io.ReadAll(req.Body)
-	e, err := reguard.VerifyWebhook(raw, req.Header.Get("Reguard-Signature"), "whsec_test")
+	e, err := reguard.VerifyWebhook(raw, req.Header.Get("Reguard-Signature"), "rgwh_test")
 	fmt.Println(e.ID, e.Type, err)
 	// Output: evt_1 visitor.caught <nil>
 }
