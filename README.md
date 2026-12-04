@@ -92,6 +92,62 @@ source maps answer 404: a short page for page loads, JSON with a stable `code`
 own way; `reguard.DefaultBlockResponse` is the default. CORS preflights are never judged, and
 `Require` routes stay open while Reguard can't take your summaries (see `rg.Status()`).
 
+## Visitors and webhooks
+
+Every verdict names its visitor: `v.Visitor` (`vis_…`, the same across its page loads; `""` from
+collectors before 0.9). Ask Reguard what it knows about one:
+
+```go
+if v := reguard.FromRequest(r); v != nil && v.Visitor != "" {
+	vs, err := rg.Visitor(r.Context(), v.Visitor) // outside the middleware: reguard.NewClient(reguard.ClientOptions{})
+	if err == nil && vs.Caught {
+		// vs.Labels, vs.Stage, vs.Catches, vs.Returns, vs.URL (the visitor on the dashboard)
+	}
+	// err is a *reguard.APIError: Status is the API's answer, 0 when there was none
+}
+```
+
+Poll the event feed instead of receiving webhooks (keep `after` between polls):
+
+```go
+for {
+	page, err := rg.Events(ctx, reguard.EventsQuery{After: after})
+	if err != nil {
+		break
+	}
+	for _, e := range page.Events { // oldest first
+		handle(e) // e.Type: reguard.EventVisitorCaught, EventVisitorEscalated, EventVisitorReturned
+	}
+	after = page.Next
+	if !page.HasMore {
+		break
+	}
+}
+```
+
+Or verify each webhook delivery with the endpoint's signing secret (`REGUARD_WEBHOOK_SECRET`). Pass
+the raw body: JSON decoded and encoded again no longer matches its signature.
+
+```go
+mux.HandleFunc("/webhooks/reguard", func(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, "unreadable body", http.StatusBadRequest)
+		return
+	}
+	e, err := reguard.VerifyWebhook(body, r.Header.Get("Reguard-Signature"), "") // "": REGUARD_WEBHOOK_SECRET
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest) // a *reguard.WebhookError; Code says why
+		return
+	}
+	handle(*e) // a retried delivery carries the same e.ID: handle each event once
+	w.WriteHeader(http.StatusNoContent)
+})
+```
+
+A delivery signed more than 5 minutes off your clock is refused as a replay
+(`reguard.WithTolerance`). With `Block`, list the webhook path in `Block.Allow`.
+
 ## Options
 
 | Option | Default | |
@@ -108,7 +164,7 @@ own way; `reguard.DefaultBlockResponse` is the default. CORS preflights are neve
 | `CookieDomain` | | e.g. `"example.com"`, so verdicts reach your API's subdomain |
 | `Debug` | `$REGUARD_DEBUG=1` | the setup at startup and each decision |
 | `Logger` | `slog.Default()` | a discard handler silences it |
-| `Timeout` | 10s | each call to Reguard (summaries, `/_s/*`) |
+| `Timeout` | 10s | each call to Reguard (summaries, `/_s/*`, `rg.Visitor`, `rg.Events`) |
 | `HTTPClient`, `OnError`, `FlushInterval` | | advanced |
 
 Block options whose zero value means the default take `reguard.None` for an explicit zero, e.g.
@@ -134,6 +190,10 @@ cookie, _ := reguardtest.Cookie(key, reguardtest.WithClaims(
 req := httptest.NewRequest("GET", "/api/items", nil)
 req.Header.Set("Cookie", cookie) // flagged: 429 with Block on
 ```
+
+`reguardtest.WithVisitor("vis_…")` names the visitor on the verdict, and
+`reguardtest.SignWebhook(secret, body, time.Time{})` signs a delivery (now) for your webhook
+handler's tests.
 
 Full guide, verdicts, blocking and privacy: https://reguard.site/docs/
 

@@ -20,7 +20,7 @@ import (
 )
 
 // Version of this SDK.
-const Version = "0.8.0"
+const Version = "0.9.0"
 
 // DefaultCollector is where Reguard answers.
 const DefaultCollector = "https://api.reguard.site"
@@ -37,6 +37,7 @@ type Reguard struct {
 	siteTag   string
 	collector string // base URL, no trailing slash, no /_s
 	client    *http.Client
+	api       *Client // the visitors API, with the same key, collector, client and timeout
 	onError   func(error)
 	timeout   time.Duration
 	health    *health
@@ -98,6 +99,7 @@ type refreshEntry struct {
 type pushedEntry struct {
 	claims []Claim
 	until  int64
+	vid    string // the visitor the collector named ("" for none)
 }
 
 type crowdEntry struct {
@@ -181,14 +183,7 @@ func New(opts Options) (*Reguard, error) {
 			secrets = append(secrets, prev.Secret)
 		}
 	}
-	collector := cfg.collector
-	if collector == "" {
-		collector = os.Getenv("REGUARD_COLLECTOR")
-	}
-	if collector == "" {
-		collector = DefaultCollector
-	}
-	collector = strings.TrimSuffix(strings.TrimRight(collector, "/"), "/_s")
+	collector := collectorBase(cfg.collector)
 
 	rg := &Reguard{
 		enabled:          true,
@@ -221,6 +216,7 @@ func New(opts Options) (*Reguard, error) {
 		dryCounts:        map[Reason]int{},
 	}
 	rg.client = proxyClient(cfg.httpClient)
+	rg.api = newClient(key, collector, rg.client, cfg.timeout)
 	rg.skipped = skipMatcher(rg.collect.Skip)
 	if len(cfg.ignore) > 0 {
 		rg.ignored = skipMatcher(cfg.ignore)
@@ -289,6 +285,18 @@ func New(opts Options) (*Reguard, error) {
 			site, parsed.Version, keyFingerprint(parsed.Secret), previousNote, collector, rg.blocking, dryNote, rg.clientIP.describe(), host, mapsNote))
 	}
 	return rg, nil
+}
+
+// collectorBase is where Reguard answers (the option, else $REGUARD_COLLECTOR, else
+// DefaultCollector) without trailing slashes or /_s, as the Node SDK's collectorBase has it.
+func collectorBase(collector string) string {
+	if collector == "" {
+		collector = os.Getenv("REGUARD_COLLECTOR")
+	}
+	if collector == "" {
+		collector = DefaultCollector
+	}
+	return strings.TrimSuffix(strings.TrimRight(collector, "/"), "/_s")
 }
 
 // MustNew is New for options known to be right: it panics with the *ConfigError.
@@ -986,17 +994,21 @@ func (rg *Reguard) pushedFor(r *http.Request, verified bool, a resolvedAddress) 
 	}
 	now := nowMs()
 	var claims []Claim
+	vid := "" // the session's visitor, else the address's
 	rg.mu.Lock()
 	for _, k := range keys {
 		if e, ok := rg.pushed[k]; ok && e.until > now {
 			claims = append(claims, e.claims...)
+			if vid == "" {
+				vid = e.vid
+			}
 		}
 	}
 	rg.mu.Unlock()
 	if len(claims) == 0 {
 		return nil
 	}
-	return pushedVerdict(sid, rg.site, claims, now)
+	return pushedVerdict(sid, rg.site, claims, now, vid)
 }
 
 // after runs once your handler has returned: the rest of the page goes out, then the summary.

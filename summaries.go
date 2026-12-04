@@ -404,7 +404,8 @@ func (rg *Reguard) dropQueue() {
 }
 
 // absorb keeps the sessions and visitors the collector flagged in its reply to a batch, so
-// blocking can act without the browser (no script, dropped cookies, a lifted verdict).
+// blocking can act without the browser (no script, dropped cookies, a lifted verdict). Each entry
+// may name the visitor (vid, collector 0.9): kept only when it looks like a visitor id.
 func (rg *Reguard) absorb(reply []byte) {
 	var body struct {
 		Flagged *struct {
@@ -416,8 +417,8 @@ func (rg *Reguard) absorb(reply []byte) {
 		return
 	}
 	until := nowMs() + pushedTTL
-	add := func(entries []json.RawMessage, idField, prefix string) map[string][]Claim {
-		out := map[string][]Claim{}
+	add := func(entries []json.RawMessage, idField, prefix string) map[string]pushedEntry {
+		out := map[string]pushedEntry{}
 		for _, raw := range entries {
 			var x map[string]json.RawMessage
 			if json.Unmarshal(raw, &x) != nil {
@@ -427,9 +428,13 @@ func (rg *Reguard) absorb(reply []byte) {
 			if json.Unmarshal(x[idField], &id) != nil {
 				continue
 			}
-			if claims, ok := parseClaims(x["claims"]); ok {
-				out[prefix+id] = claims
+			claims, ok := parseClaims(x["claims"])
+			if !ok {
+				continue
 			}
+			var vid any
+			_ = json.Unmarshal(x["vid"], &vid) // absent: nil, no visitor
+			out[prefix+id] = pushedEntry{claims: claims, until: until, vid: visitorIDOf(vid)}
 		}
 		return out
 	}
@@ -438,9 +443,9 @@ func (rg *Reguard) absorb(reply []byte) {
 	now := nowMs()
 	rg.mu.Lock()
 	defer rg.mu.Unlock()
-	for _, m := range []map[string][]Claim{sessions, visitors} {
-		for k, claims := range m {
-			rg.pushed[k] = pushedEntry{claims: claims, until: until}
+	for _, m := range []map[string]pushedEntry{sessions, visitors} {
+		for k, e := range m {
+			rg.pushed[k] = e
 		}
 	}
 	if len(rg.pushed) > maxPushed {

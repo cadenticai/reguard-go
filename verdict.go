@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"reguard.site/reguard/internal/sign"
@@ -80,6 +81,10 @@ type Verdict struct {
 	Claims  []Claim `json:"claims"`
 	// Exp is when the signature expires, in Unix milliseconds.
 	Exp int64 `json:"exp"`
+	// Visitor is Reguard's id for the visitor ("vis_" and 22 characters; "" from collectors before
+	// 0.9, and for anything else): stable across its page loads and signed with the rest. Look it
+	// up with Reguard.Visitor (or Client.Visitor), or match it to webhook events.
+	Visitor string `json:"vid,omitempty"`
 	// Source is where the claims came from.
 	Source VerdictSource `json:"source,omitempty"`
 }
@@ -168,6 +173,18 @@ func DecisionFromRequest(r *http.Request) *Decision {
 	return DecisionFromContext(r.Context())
 }
 
+// visitorIDRe is the shape of the visitor ids the collector issues: vis_ and 22 characters.
+var visitorIDRe = regexp.MustCompile(`^vis_[\w-]{22}$`)
+
+// visitorIDOf is v when it is a visitor id, else "": a verdict, a pushed flag or a caller naming
+// anything else names no visitor (the Node SDK's visitorIdOf).
+func visitorIDOf(v any) string {
+	if s, ok := v.(string); ok && visitorIDRe.MatchString(s) {
+		return s
+	}
+	return ""
+}
+
 // parseSiteKey reads a site key; bare secrets (keys from before v0.4) parse without a site. Nil
 // when the value isn't a key.
 func parseSiteKey(key string) *sign.SiteKey { return sign.ParseSiteKey(key) }
@@ -227,6 +244,7 @@ func verifyVerdict(secret, token, site, sid string, checkSid bool, nowMs int64) 
 		Outcome string  `json:"outcome"`
 		Claims  []Claim `json:"claims"`
 		Exp     float64 `json:"exp"`
+		Vid     any     `json:"vid"` // a visitor id from collector 0.9; anything else is no visitor
 	}
 	if json.Unmarshal(raw, &p) != nil {
 		return nil
@@ -240,7 +258,7 @@ func verifyVerdict(secret, token, site, sid string, checkSid bool, nowMs int64) 
 	if p.Claims == nil {
 		p.Claims = []Claim{}
 	}
-	return &Verdict{V: 1, Sid: p.Sid, Site: p.Site, Outcome: p.Outcome, Claims: p.Claims, Exp: int64(p.Exp)}
+	return &Verdict{V: 1, Sid: p.Sid, Site: p.Site, Outcome: p.Outcome, Claims: p.Claims, Exp: int64(p.Exp), Visitor: visitorIDOf(p.Vid)}
 }
 
 // looksCurrent: a verdict cookie that didn't verify looks current (right site, this session, not
@@ -282,17 +300,18 @@ func looksCurrent(site, cookies string, nowMs int64) bool {
 }
 
 // pushedVerdict wraps claims the collector sent back to your server for a session or visitor (no
-// token: they arrived over its authenticated channel).
-func pushedVerdict(sid, site string, claims []Claim, nowMs int64) *Verdict {
+// token: they arrived over its authenticated channel), with the visitor id it named ("" for none).
+func pushedVerdict(sid, site string, claims []Claim, nowMs int64, vid string) *Verdict {
 	outcome := "insufficient_evidence"
 	if len(claims) > 0 {
 		outcome = "review"
 	}
-	return &Verdict{V: 1, Sid: sid, Site: site, Outcome: outcome, Claims: claims, Exp: nowMs + 60_000, Source: SourceServer}
+	return &Verdict{V: 1, Sid: sid, Site: site, Outcome: outcome, Claims: claims, Exp: nowMs + 60_000, Visitor: vid, Source: SourceServer}
 }
 
 // mergeVerdicts adds the claims the collector pushed to the browser's verdict (deduplicated by
-// rule, label and stage).
+// rule, label and stage). The visitor is the first valid id: the browser verdict's, else the
+// pushed one's.
 func mergeVerdicts(browser, pushed *Verdict) *Verdict {
 	if pushed == nil {
 		return browser
@@ -300,6 +319,7 @@ func mergeVerdicts(browser, pushed *Verdict) *Verdict {
 	if browser == nil {
 		v := *pushed
 		v.Source = SourceServer
+		v.Visitor = visitorIDOf(v.Visitor)
 		return &v
 	}
 	seen := map[Claim]bool{}
@@ -316,6 +336,9 @@ func mergeVerdicts(browser, pushed *Verdict) *Verdict {
 	v := *browser
 	v.Claims = claims
 	v.Source = SourceBoth
+	if v.Visitor = visitorIDOf(browser.Visitor); v.Visitor == "" {
+		v.Visitor = visitorIDOf(pushed.Visitor)
+	}
 	if len(claims) > 0 && v.Outcome == "insufficient_evidence" {
 		v.Outcome = "review"
 	}

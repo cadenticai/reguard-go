@@ -25,5 +25,8 @@
 // It never panics into your handler and never delays a response: summaries are queued and sent in
 // the background. Package reguardtest makes verdicts for your own tests.
 //
+// Each verdict names its visitor (Verdict.Visitor). Reguard.Visitor (or a Client) looks a visitor
+// up, Reguard.Events reads the event feed, and VerifyWebhook checks a webhook delivery.
+//
 // Full guide, verdicts, blocking and privacy: https://reguard.site/docs/
 package reguard

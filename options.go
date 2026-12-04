@@ -44,10 +44,11 @@ type Options struct {
 	// Logger is where Reguard logs: changes in its connection to Reguard, never a line per request.
 	// Default: slog.Default(). A logger with a discard handler silences it.
 	Logger *slog.Logger
-	// Timeout limits each call to Reguard (summaries, /_s/*): 100ms to 2m, default 10s.
+	// Timeout limits each call to Reguard (summaries, /_s/*, Visitor, Events): 100ms to 2m, default
+	// 10s.
 	Timeout time.Duration
-	// HTTPClient talks to Reguard. It is copied without its Jar, and never follows redirects (the
-	// browser should see them). Default: a client of its own.
+	// HTTPClient talks to Reguard (summaries, /_s/*, Visitor, Events). It is copied without its Jar,
+	// and never follows redirects (the browser should see them). Default: a client of its own.
 	HTTPClient *http.Client
 	// OnError hears about failures (Reguard unreachable, refused summaries). Default: ignored.
 	OnError func(error)

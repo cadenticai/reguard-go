@@ -206,8 +206,54 @@ type vectorFile struct {
 		Sid      string  `json:"sid"`
 		Claims   []Claim `json:"claims"`
 		IssuedAt int64   `json:"issuedAt"`
+		Visitor  string  `json:"visitor"`
 		Out      string  `json:"out"`
 	} `json:"testCookie"`
+
+	VerdictVisitor []struct {
+		Cookie  string  `json:"cookie"`
+		Now     int64   `json:"now"`
+		Visitor *string `json:"visitor"`
+	} `json:"verdictVisitor"`
+	PushedVisitor []struct {
+		Reply   json.RawMessage `json:"reply"`
+		Cookie  string          `json:"cookie"`
+		Visitor *string         `json:"visitor"`
+	} `json:"pushedVisitor"`
+	WebhookSignature struct {
+		Secret   string `json:"secret"`
+		Previous string `json:"previous"`
+		Cases    []struct {
+			Name      string   `json:"name"`
+			Payload   string   `json:"payload"`
+			Header    *string  `json:"header"`
+			Secret    *string  `json:"secret"`
+			Now       int64    `json:"now"`
+			Tolerance *float64 `json:"tolerance"`
+			Out       struct {
+				OK   bool   `json:"ok"`
+				ID   string `json:"id"`
+				Code string `json:"code"`
+			} `json:"out"`
+		} `json:"cases"`
+	} `json:"webhookSignature"`
+	APIRequests []struct {
+		Call string `json:"call"`
+		Args struct {
+			ID    string   `json:"id"`
+			After string   `json:"after"`
+			Limit int      `json:"limit"`
+			Types []string `json:"types"`
+		} `json:"args"`
+		Collector string `json:"collector"`
+		Out       struct {
+			Request *struct {
+				URL           string `json:"url"`
+				Authorization string `json:"authorization"`
+			} `json:"request"`
+			Error int `json:"error"`
+		} `json:"out"`
+	} `json:"apiRequests"`
 
 	Middleware struct {
 		ScriptTags []struct {
@@ -600,7 +646,8 @@ func TestConformanceCoversEverySection(t *testing.T) {
 		"isApiLike": true, "isSpeculative": true, "toolOf": true, "browserIncoherence": true, "watchworthy": true,
 		"paths": true, "allowance": true, "hmac": true, "normalizeIp": true, "clientAddress": true, "canonicalPath": true,
 		"pathRules": true, "configErrors": true, "configValid": true, "flagged": true, "answers": true, "cspNonce": true,
-		"renderScriptTag": true, "testCookie": true, "middleware": true,
+		"renderScriptTag": true, "testCookie": true, "verdictVisitor": true, "pushedVisitor": true,
+		"webhookSignature": true, "apiRequests": true, "middleware": true,
 	}
 	for k := range top {
 		if !covered[k] {
@@ -732,8 +779,151 @@ func TestConformanceVerdictsAndAnswers(t *testing.T) {
 			for i, cl := range c.Claims {
 				claims[i] = sign.Claim{Rule: cl.Rule, Label: string(cl.Label), Stage: string(cl.Stage)}
 			}
-			if got := sign.TestCookie(key.Secret, key.Site, c.Sid, claims, c.IssuedAt); got != c.Out {
+			if got := sign.TestCookie(key.Secret, key.Site, c.Sid, claims, c.IssuedAt, c.Visitor); got != c.Out {
 				t.Errorf("%s:\n got %s\nwant %s", c.Sid, got, c.Out)
+			}
+		}
+	})
+}
+
+// ---------------------------------------------------------------------------------------------
+// 0.9: the visitor on verdicts, webhook signatures, and the visitors API's requests
+// ---------------------------------------------------------------------------------------------
+
+// seenCall is a request as an http.RoundTripper saw it.
+type seenCall struct{ URL, Authorization string }
+
+// recordingTransport records each request and answers it with answer (status, JSON body).
+type recordingTransport struct {
+	mu     sync.Mutex
+	seen   []seenCall
+	answer func(*http.Request) (int, string)
+}
+
+func (rt *recordingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	rt.mu.Lock()
+	rt.seen = append(rt.seen, seenCall{URL: r.URL.String(), Authorization: r.Header.Get("Authorization")})
+	rt.mu.Unlock()
+	status, body := rt.answer(r)
+	return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+}
+
+func (rt *recordingTransport) calls() []seenCall {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return append([]seenCall(nil), rt.seen...)
+}
+
+func TestConformanceVisitorsAndWebhooks(t *testing.T) {
+	v := loadVectors(t)
+	orEmpty := func(s *string) string {
+		if s == nil {
+			return ""
+		}
+		return *s
+	}
+
+	t.Run("verdictVisitor", func(t *testing.T) {
+		if len(v.VerdictVisitor) == 0 {
+			t.Fatal("no verdictVisitor vectors")
+		}
+		for _, c := range v.VerdictVisitor {
+			token, _ := cookieValue(c.Cookie, verdictCookie)
+			sid, hasSid := cookieValue(c.Cookie, sessionCookie)
+			got := verifyVerdict(v.Secret, token, v.Site, sid, hasSid, c.Now)
+			if want := orEmpty(c.Visitor); got == nil || got.Visitor != want {
+				t.Errorf("%s at %d: got %s, want visitor %q", c.Cookie, c.Now, jsonOf(got), want)
+			}
+		}
+	})
+
+	t.Run("pushedVisitor", func(t *testing.T) {
+		if len(v.PushedVisitor) == 0 {
+			t.Fatal("no pushedVisitor vectors")
+		}
+		for _, c := range v.PushedVisitor {
+			// The collector answers the batch of summaries with this reply; the next request of the
+			// session gets the verdict it pushed.
+			col := newTestCollector(t)
+			col.answer(200, c.Reply)
+			var mu sync.Mutex
+			var seen []*Verdict
+			base, rg := app(t, col, Options{Key: v.Key, FlushInterval: time.Hour}, func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				seen = append(seen, FromRequest(r))
+				mu.Unlock()
+			})
+			get(t, base, map[string]string{"cookie": c.Cookie})
+			if err := rg.Flush(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if len(col.find("/_s/v1/server")) != 1 {
+				t.Fatalf("%s: no batch reached the collector", c.Reply)
+			}
+			get(t, base, map[string]string{"cookie": c.Cookie})
+			mu.Lock()
+			got := append([]*Verdict(nil), seen...)
+			mu.Unlock()
+			if want := orEmpty(c.Visitor); len(got) != 2 || got[0] != nil || got[1] == nil || got[1].Source != SourceServer || got[1].Visitor != want {
+				t.Errorf("%s with %q: got %s, want a server verdict for visitor %q", c.Reply, c.Cookie, jsonOf(got), want)
+			}
+		}
+	})
+
+	t.Run("webhookSignature", func(t *testing.T) {
+		t.Setenv("REGUARD_WEBHOOK_SECRET", "") // a null secret is no secret at all
+		if len(v.WebhookSignature.Cases) == 0 {
+			t.Fatal("no webhookSignature vectors")
+		}
+		for _, c := range v.WebhookSignature.Cases {
+			opts := []WebhookOption{WithNow(time.Unix(c.Now, 0))}
+			if c.Tolerance != nil {
+				opts = append(opts, WithTolerance(time.Duration(*c.Tolerance*float64(time.Second))))
+			}
+			e, err := VerifyWebhook([]byte(c.Payload), orEmpty(c.Header), orEmpty(c.Secret), opts...)
+			var werr *WebhookError
+			switch {
+			case c.Out.OK && (err != nil || e == nil || e.ID != c.Out.ID):
+				t.Errorf("%s: got %s, %v; want event %s", c.Name, jsonOf(e), err, c.Out.ID)
+			case !c.Out.OK && (e != nil || !errors.As(err, &werr) || werr.Code != c.Out.Code):
+				t.Errorf("%s: got %s, %v; want %s", c.Name, jsonOf(e), err, c.Out.Code)
+			}
+		}
+	})
+
+	t.Run("apiRequests", func(t *testing.T) {
+		if len(v.APIRequests) == 0 {
+			t.Fatal("no apiRequests vectors")
+		}
+		for _, c := range v.APIRequests {
+			rt := &recordingTransport{answer: func(r *http.Request) (int, string) {
+				if id := strings.TrimPrefix(r.URL.Path, "/v1/visitors/"); id != r.URL.Path {
+					return 200, `{"visitor":{"id":"` + id + `","caught":false}}`
+				}
+				return 200, `{"events":[],"next":null,"hasMore":false}`
+			}}
+			client, err := NewClient(ClientOptions{Key: v.Key, Collector: c.Collector, HTTPClient: &http.Client{Transport: rt}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch c.Call {
+			case "visitor":
+				_, err = client.Visitor(context.Background(), c.Args.ID)
+			case "events":
+				_, err = client.Events(context.Background(), EventsQuery{After: c.Args.After, Limit: c.Args.Limit, Types: c.Args.Types})
+			default:
+				t.Fatalf("unknown call %q", c.Call)
+			}
+			calls := rt.calls()
+			if want := c.Out.Request; want != nil {
+				if err != nil || len(calls) != 1 || calls[0] != (seenCall{URL: want.URL, Authorization: want.Authorization}) {
+					t.Errorf("%s %+v: got %+v (%v), want %+v", c.Call, c.Args, calls, err, *want)
+				}
+				continue
+			}
+			var apiErr *APIError
+			if !errors.As(err, &apiErr) || apiErr.Status != c.Out.Error || len(calls) != 0 {
+				t.Errorf("%s %+v: got %v after %d requests, want an APIError %d without a request", c.Call, c.Args, err, len(calls), c.Out.Error)
 			}
 		}
 	})

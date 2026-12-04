@@ -1,5 +1,5 @@
 // Package sign holds what reguard and reguardtest both need to sign and read: keyed hashes, site
-// keys and verdict tokens, byte for byte as the Node SDK makes them.
+// keys, verdict tokens and webhook signatures, byte for byte as the Node SDK makes them.
 package sign
 
 import (
@@ -88,8 +88,9 @@ type Claim struct{ Rule, Label, Stage string }
 const VerdictTTL = 10 * 60_000
 
 // Payload renders a verdict payload with its keys in the collector's order, as JSON.stringify
-// writes it: {"v":1,"sid":…,"site":…,"outcome":…,"claims":[{"rule","label","stage"}],"exp":…}.
-func Payload(sid, site, outcome string, claims []Claim, exp int64) []byte {
+// writes it: {"v":1,"sid":…,"site":…,"outcome":…,"claims":[{"rule","label","stage"}],"exp":…},
+// then "vid" (collector 0.9) when vid isn't "".
+func Payload(sid, site, outcome string, claims []Claim, exp int64, vid string) []byte {
 	var b strings.Builder
 	b.WriteString(`{"v":1,"sid":`)
 	b.WriteString(JSONString(sid))
@@ -112,19 +113,33 @@ func Payload(sid, site, outcome string, claims []Claim, exp int64) []byte {
 	}
 	b.WriteString(`],"exp":`)
 	b.WriteString(strconv.FormatInt(exp, 10))
+	if vid != "" {
+		b.WriteString(`,"vid":`)
+		b.WriteString(JSONString(vid))
+	}
 	b.WriteByte('}')
 	return []byte(b.String())
 }
 
 // TestCookie is a Cookie header value carrying a verdict signed with secret for site: outcome
-// "review" with claims, else "insufficient_evidence", valid for VerdictTTL from issuedAtMs.
-func TestCookie(secret, site, sid string, claims []Claim, issuedAtMs int64) string {
+// "review" with claims, else "insufficient_evidence", valid for VerdictTTL from issuedAtMs, for
+// the visitor vid ("" for none).
+func TestCookie(secret, site, sid string, claims []Claim, issuedAtMs int64, vid string) string {
 	outcome := "insufficient_evidence"
 	if len(claims) > 0 {
 		outcome = "review"
 	}
-	token := Token(secret, Payload(sid, site, outcome, claims, issuedAtMs+VerdictTTL))
+	token := Token(secret, Payload(sid, site, outcome, claims, issuedAtMs+VerdictTTL, vid))
 	return "_s=" + sid + "; _sv=" + token
+}
+
+// WebhookMAC is what a webhook delivery is signed with: HMAC-SHA256 keyed with secret, over the
+// timestamp t in decimal, a dot, and the raw body. The Reguard-Signature header carries it in hex.
+func WebhookMAC(secret string, t int64, payload []byte) []byte {
+	h := hmac.New(sha256.New, []byte(secret))
+	h.Write([]byte(strconv.FormatInt(t, 10) + "."))
+	h.Write(payload)
+	return h.Sum(nil)
 }
 
 const hexDigits = "0123456789abcdef"
