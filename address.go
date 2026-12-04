@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -20,10 +21,11 @@ import (
 // takes the first entry. In order, it uses:
 //  1. your host's own client header when the host is known from the environment (Fly, Vercel,
 //     Railway, Netlify, App Engine);
-//  2. cf-connecting-ip when the connection comes from Cloudflare's published ranges;
-//  3. the X-Forwarded-For chain read right to left from the connecting peer, skipping private,
-//     loopback and shared-network addresses (load balancers and proxies inside your network): the
-//     first public address is the visitor.
+//  2. the chain [...X-Forwarded-For, connecting peer] read right to left. Each hop is skipped when
+//     it is one of yours (private, loopback, shared-network: load balancers, proxies, the cluster)
+//     or CloudFront's (its origin-facing ranges; CloudFront appends the address it saw, so the next
+//     entry left is that). A Cloudflare address ends the walk at cf-connecting-ip, which Cloudflare
+//     sets itself. The first other address is the visitor.
 //
 // When no public address appears at all, the request came from your own network (server-side
 // rendering, health checks, internal services): it is internal and never paced.
@@ -33,14 +35,15 @@ type ClientIPMode string
 
 // The ClientIP modes.
 const (
-	// ClientIPAuto (the default, also ""): your host's header, Cloudflare's, else X-Forwarded-For
-	// read from the right.
+	// ClientIPAuto (the default, also ""): your host's header, else X-Forwarded-For read from the
+	// right past your own hops and CloudFront's, with Cloudflare's cf-connecting-ip.
 	ClientIPAuto ClientIPMode = "auto"
 	// ClientIPSocket: the connecting address only (r.RemoteAddr).
 	ClientIPSocket ClientIPMode = "socket"
 	// ClientIPHeader: the first address in ClientIP.Header (e.g. "CloudFront-Viewer-Address").
 	ClientIPHeader ClientIPMode = "header"
-	// ClientIPHops: ClientIP.Hops entries left of the peer in X-Forwarded-For (your proxies count).
+	// ClientIPHops: the ClientIP.Hops-th X-Forwarded-For entry from the right (each of your proxies
+	// appends one).
 	ClientIPHops ClientIPMode = "hops"
 	// ClientIPProxies: X-Forwarded-For read from the right, skipping ClientIP.Proxies as well.
 	ClientIPProxies ClientIPMode = "proxies"
@@ -108,6 +111,30 @@ var cloudflareRanges = []string{
 	"2400:cb00::/32", "2606:4700::/32", "2803:f800::/32", "2405:b500::/32", "2405:8100::/32", "2a06:98c0::/29", "2c0f:f248::/32",
 }
 
+// CloudFront's origin-facing ranges (ip-ranges.amazonaws.com, service CLOUDFRONT_ORIGIN_FACING;
+// checked 2026-12-04): the addresses CloudFront connects to origins from. Only CloudFront uses them.
+var cloudfrontRanges = []string{
+	"13.124.199.0/24", "130.176.0.0/18", "130.176.128.0/21", "130.176.136.0/23", "130.176.140.0/22", "130.176.144.0/20",
+	"130.176.160.0/19", "130.176.192.0/19", "130.176.64.0/21", "130.176.72.0/22", "130.176.76.0/24", "130.176.78.0/23",
+	"130.176.80.0/22", "130.176.86.0/23", "130.176.88.0/21", "130.176.96.0/19", "15.158.0.0/16", "18.68.0.0/16",
+	"204.246.166.0/24", "205.251.218.0/24", "24.110.128.0/17", "3.172.0.0/18", "3.172.64.0/18", "3.29.57.0/26",
+	"51.72.40.128/28", "51.72.40.144/28", "51.72.96.0/23", "51.74.20.0/24", "51.74.21.0/24", "51.74.22.0/24",
+	"52.46.0.0/18", "52.82.128.0/23", "52.82.134.0/23", "54.182.128.0/20", "54.182.144.0/21", "54.182.154.0/23",
+	"54.182.156.0/22", "54.182.160.0/21", "54.182.172.0/22", "54.182.176.0/21", "54.182.184.0/22", "54.182.188.0/23",
+	"54.182.224.0/21", "54.182.240.0/21", "54.182.248.0/22", "54.239.134.0/23", "54.239.170.0/23", "54.239.204.0/22",
+	"54.239.208.0/21", "64.252.128.0/18", "64.252.64.0/18", "70.132.0.0/18", "2001:3fc6:4::/48", "2001:3fc6:5::/48",
+	"2406:da10:847f:a100::/56", "2406:da11:438:2300::/56", "2406:da12:4b:c200::/56", "2406:da12:8b2e:9c00::/56", "2406:da14:17bd:2f00::/56", "2406:da14:80bb:ea00::/56",
+	"2406:da16:c01:c200::/56", "2406:da18:9fa:1b00::/56", "2406:da19:e19:4a00::/56", "2406:da1a:6df:6c00::/56", "2406:da1b:e7c:ad00::/56", "2406:da1c:787:2b00::/56",
+	"2406:da1c:8d8c:4600::/56", "2406:da1e:705:1600::/56", "2406:da1f:396:9100::/56", "2600:1f11:e79:a800::/56", "2600:1f13:417:4d00::/56", "2600:1f16:1923:3000::/56",
+	"2600:1f17:4356:f100::/56", "2600:1f18:7530:7200::/56", "2600:1f1a:4568:b500::/56", "2600:1f1c:da:600::/56", "2600:1f1e:a7:2300::/56", "2600:9000:1000::/36",
+	"2600:9000:5200::/40", "2600:9000:6000::/36", "2a05:d011:531:1800::/56", "2a05:d012:581:b400::/56", "2a05:d014:1362:b000::/56", "2a05:d016:9ed:de00::/56",
+	"2a05:d018:1a3a:2d00::/56", "2a05:d019:80b:e300::/56", "2a05:d01a:8a9:be00::/56", "2a05:d01c:343:c300::/56", "2a05:d025:e59:fb00::/56",
+}
+
+// portSuffixedHeaders hold "address:port", so the last ":port" is cut even from an IPv6 address
+// written without brackets (CloudFront-Viewer-Address "2001:db8::1:443" is 2001:db8::1, port 443).
+var portSuffixedHeaders = []string{"cloudfront-viewer-address"}
+
 // Addresses that are never a visitor's: unspecified, private, shared (carrier-grade NAT), loopback,
 // link-local.
 var nonPublicRanges = []string{
@@ -131,6 +158,8 @@ func compileRanges(list []string) []netip.Prefix {
 var (
 	nonPublic  = compileRanges(nonPublicRanges)
 	cloudflare = compileRanges(cloudflareRanges)
+	cloudfront = compileRanges(cloudfrontRanges)
+	portSuffix = regexp.MustCompile(`:\d{1,5}$`)
 )
 
 // parseIP reads an address (IPv4, IPv6 with or without an IPv4 tail, IPv4-mapped IPv6), without
@@ -248,9 +277,9 @@ type addressRequest struct {
 	header func(name string) (string, bool)
 }
 
-// chainOf is the X-Forwarded-For entries (the last maxForwarded, as sent; they may hold junk),
-// then the peer.
-func chainOf(req addressRequest) []string {
+// forwardedOf is the addresses in X-Forwarded-For, normalized, junk dropped; at most the last
+// maxForwarded entries.
+func forwardedOf(req addressRequest) []string {
 	xff, _ := req.header("x-forwarded-for")
 	var entries []string
 	for _, s := range strings.Split(xff, ",") {
@@ -261,38 +290,76 @@ func chainOf(req addressRequest) []string {
 	if len(entries) > maxForwarded {
 		entries = entries[len(entries)-maxForwarded:]
 	}
-	return append(entries, req.peer)
+	out := entries[:0]
+	for _, e := range entries {
+		if ip := normalizeIP(e); ip != "" {
+			out = append(out, ip)
+		}
+	}
+	return out
 }
 
 func addressResult(address, via string) resolvedAddress {
 	return resolvedAddress{address: address, internal: !isPublicIP(address), via: via}
 }
 
-// walk goes right to left from the peer, skipping trusted hops; the first other address is the
-// visitor.
-func walk(req addressRequest, trusted []netip.Prefix, via string) resolvedAddress {
-	chain := chainOf(req)
-	last := ""
+// walk goes right to left through [...X-Forwarded-For, peer], skipping your own hops (and, with
+// cdns, CloudFront's); a Cloudflare hop answers with cf-connecting-ip. The first other address is
+// the visitor.
+func walk(req addressRequest, trusted []netip.Prefix, via string, cdns bool) resolvedAddress {
+	peer := normalizeIP(req.peer)
+	chain := forwardedOf(req)
+	if peer != "" {
+		chain = append(chain, peer)
+	}
+	edge := ""
 	for i := len(chain) - 1; i >= 0; i-- {
-		ip := normalizeIP(chain[i])
-		if ip == "" {
-			continue
-		}
-		if last == "" {
-			last = ip
-		}
+		ip := chain[i]
 		a, _ := parseIP(ip)
 		if inRanges(a, nonPublic) || inRanges(a, trusted) {
 			continue
 		}
+		if cdns && inRanges(a, cloudfront) {
+			edge = ip
+			continue
+		}
+		if cdns && inRanges(a, cloudflare) {
+			v, _ := req.header("cf-connecting-ip")
+			if client := normalizeIP(v); client != "" {
+				return addressResult(client, "cloudflare")
+			}
+			return resolvedAddress{address: ip, internal: false, via: via}
+		}
 		v := via
-		if i == len(chain)-1 {
+		if peer != "" && i == len(chain)-1 {
 			v = "socket"
 		}
 		return resolvedAddress{address: ip, internal: false, via: v}
 	}
+	// Only a CDN's address: public, so not one of yours.
+	if edge != "" {
+		return resolvedAddress{address: edge, internal: false, via: via}
+	}
 	// Nothing public: one of your own machines, keyed by the nearest address (normally the peer).
-	return resolvedAddress{address: last, internal: true, via: "socket"}
+	nearest := ""
+	if len(chain) > 0 {
+		nearest = chain[len(chain)-1]
+	}
+	return resolvedAddress{address: nearest, internal: true, via: "socket"}
+}
+
+// headerAddress is the address in a client-address header (the first, if it holds a list), with
+// ports cut as the header writes them.
+func headerAddress(req addressRequest, name string) string {
+	v, _ := req.header(name)
+	first := sign.TrimJS(firstOf(v))
+	if first == "" {
+		return ""
+	}
+	if slices.Contains(portSuffixedHeaders, name) && !strings.HasPrefix(first, "[") {
+		return normalizeIP(portSuffix.ReplaceAllString(first, ""))
+	}
+	return normalizeIP(first)
 }
 
 // clientIPConfig is a checked ClientIP.
@@ -315,46 +382,28 @@ func resolveClientAddress(req addressRequest, mode clientIPConfig, platform stri
 	case ClientIPSocket:
 		return addressResult(peer, "socket")
 	case ClientIPHeader:
-		v, _ := req.header(strings.ToLower(mode.header))
-		if ip := normalizeIP(firstOf(v)); ip != "" {
+		if ip := headerAddress(req, strings.ToLower(mode.header)); ip != "" {
 			return addressResult(ip, "header")
 		}
 		return addressResult(peer, "socket")
 	case ClientIPHops:
-		var chain []string
-		for _, t := range chainOf(req) {
-			if ip := normalizeIP(t); ip != "" {
-				chain = append(chain, ip)
-			}
+		// Each of your Hops proxies appends one entry, so the visitor is the Hops-th from the right,
+		// counted in X-Forwarded-For alone: the same with or without a connecting peer. A request
+		// that came around some of them carries fewer entries; the leftmost is then the nearest.
+		xff := forwardedOf(req)
+		if len(xff) == 0 {
+			return addressResult(peer, "socket")
 		}
-		if len(chain) == 0 {
-			return addressResult("", "socket")
-		}
-		at := len(chain) - 1 - mode.hops
-		if at < 0 {
-			at = 0
-		}
-		via := "hops"
-		if at == len(chain)-1 {
-			via = "socket"
-		}
-		return addressResult(chain[at], via)
+		return addressResult(xff[max(0, len(xff)-mode.hops)], "hops")
 	case ClientIPProxies:
-		return walk(req, mode.proxies, "proxies")
+		return walk(req, mode.proxies, "proxies", false)
 	}
 	if platform != "" {
-		v, _ := req.header(platformHeaders[platform])
-		if ip := normalizeIP(firstOf(v)); ip != "" {
+		if ip := headerAddress(req, platformHeaders[platform]); ip != "" {
 			return addressResult(ip, "platform:"+platform)
 		}
 	}
-	if a, ok := parseIP(peer); ok && peer != "" && inRanges(a, cloudflare) {
-		v, _ := req.header("cf-connecting-ip")
-		if ip := normalizeIP(v); ip != "" {
-			return addressResult(ip, "cloudflare")
-		}
-	}
-	return walk(req, nil, "forwarded")
+	return walk(req, nil, "forwarded", true)
 }
 
 // peerOf is the connecting address: r.RemoteAddr without its port.

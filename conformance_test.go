@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -153,6 +154,12 @@ type vectorFile struct {
 			Via      string `json:"via"`
 		} `json:"out"`
 	} `json:"clientAddress"`
+	AddressRanges struct {
+		Cloudflare          []string `json:"cloudflare"`
+		Cloudfront          []string `json:"cloudfront"`
+		NonPublic           []string `json:"nonPublic"`
+		PortSuffixedHeaders []string `json:"portSuffixedHeaders"`
+	} `json:"addressRanges"`
 	CanonicalPath []struct {
 		Target string `json:"target"`
 		Out    struct {
@@ -644,7 +651,7 @@ func TestConformanceCoversEverySection(t *testing.T) {
 		"parseSiteKey": true, "cookieValue": true, "verdicts": true, "resolveCollect": true, "skipMatcher": true,
 		"collectAttributes": true, "normalizeEndpoint": true, "privateUrl": true, "values": true, "describeExchange": true,
 		"isApiLike": true, "isSpeculative": true, "toolOf": true, "browserIncoherence": true, "watchworthy": true,
-		"paths": true, "allowance": true, "hmac": true, "normalizeIp": true, "clientAddress": true, "canonicalPath": true,
+		"paths": true, "allowance": true, "hmac": true, "normalizeIp": true, "clientAddress": true, "addressRanges": true, "canonicalPath": true,
 		"pathRules": true, "configErrors": true, "configValid": true, "flagged": true, "answers": true, "cspNonce": true,
 		"renderScriptTag": true, "testCookie": true, "verdictVisitor": true, "pushedVisitor": true,
 		"webhookSignature": true, "apiRequests": true, "middleware": true,
@@ -673,6 +680,17 @@ func TestConformanceAddressesAndPaths(t *testing.T) {
 			}
 			if got := normalizeIP(c.Token); got != want {
 				t.Errorf("%q: got %q, want %q", c.Token, got, want)
+			}
+		}
+	})
+	t.Run("addressRanges", func(t *testing.T) {
+		r := v.AddressRanges
+		for name, pair := range map[string][2][]string{
+			"cloudflare": {cloudflareRanges, r.Cloudflare}, "cloudfront": {cloudfrontRanges, r.Cloudfront},
+			"nonPublic": {nonPublicRanges, r.NonPublic}, "portSuffixedHeaders": {portSuffixedHeaders, r.PortSuffixedHeaders},
+		} {
+			if !slices.Equal(pair[0], pair[1]) {
+				t.Errorf("%s: Go has %v, the vectors %v", name, pair[0], pair[1])
 			}
 		}
 	})

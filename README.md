@@ -170,10 +170,11 @@ A delivery signed more than 5 minutes off your clock is refused as a replay
 Block options whose zero value means the default take `reguard.None` for an explicit zero, e.g.
 `RequireGraceRequests: reguard.None`.
 
-`ClientIPAuto` uses your host's header (Fly, Vercel, Railway, Netlify, App Engine),
-`cf-connecting-ip` from Cloudflare's addresses, else X-Forwarded-For read from the right. A request
-with no public address in the chain is your own (server-side rendering, health checks): never
-paced. If a load balancer or proxy rewrites `r.RemoteAddr` for you, `ClientIPSocket` is enough.
+`ClientIPAuto` uses your host's header (Fly, Vercel, Railway, Netlify, App Engine), else
+X-Forwarded-For read from the right, past your own proxies and CloudFront, taking `cf-connecting-ip`
+at a Cloudflare hop. A request with no public address in the chain is your own (server-side
+rendering, health checks): never paced. If a load balancer or proxy rewrites `r.RemoteAddr` for you,
+`ClientIPSocket` is enough.
 
 `rg.Status()` reports the key fingerprint, the connection to Reguard and the blocking mode, for a
 health endpoint. `Flush`, `Hijack` (WebSockets), `CloseNotify` and `http.ResponseController` work
