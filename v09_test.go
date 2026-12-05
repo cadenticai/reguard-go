@@ -46,11 +46,13 @@ func TestVisitorOnVerdicts(t *testing.T) {
 				t.Errorf("%#v is no visitor, and the verdict still holds: %+v", odd, v)
 			}
 		}
+		// In JSON the field is "visitor", as the docs and the other SDKs have it (the signed payload's
+		// "vid" is read by verifyVerdict alone).
 		b, _ := json.Marshal(read(map[string]any{"vid": vidA}))
-		if !strings.Contains(string(b), `"vid":"`+vidA+`"`) {
+		if !strings.Contains(string(b), `"visitor":"`+vidA+`"`) || strings.Contains(string(b), `"vid"`) {
 			t.Errorf("JSON: %s", b)
 		}
-		if b, _ := json.Marshal(read(nil)); strings.Contains(string(b), `"vid"`) {
+		if b, _ := json.Marshal(read(nil)); strings.Contains(string(b), `"visitor"`) || strings.Contains(string(b), `"vid"`) {
 			t.Errorf("JSON without a visitor: %s", b)
 		}
 	})

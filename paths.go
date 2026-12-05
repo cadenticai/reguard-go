@@ -14,10 +14,13 @@ import (
 // only one form can be walked around with the other (/%61pi/items reaches /api/items;
 // /app.js%2Emap is served as /app.js.map). So every rule sees both:
 //   - raw: the path as sent, without query or fragment (absolute-form targets cut to their path);
-//   - decoded: percent-decoded once, "//" collapsed and "." / ".." segments resolved.
+//   - decoded: percent-decoded once, a backslash read as "/" (as URL parsers read it), "//"
+//     collapsed and "." / ".." segments resolved.
 //
-// Protections apply when either form matches; exemptions (Block.Allow) only when both do.
-// Summaries keep the raw target.
+// Protections (Require, Collect.Skip, Ignore, source maps) apply when either form matches, and
+// ignore case (protectionMatcher: routers that match paths case-insensitively serve /API/x as
+// /api/x); exemptions (Block.Allow) only when both forms match exactly. Summaries keep the raw
+// target.
 
 type canonical struct {
 	raw     string
@@ -45,7 +48,7 @@ func canonicalPath(target string) canonical {
 	if !strings.HasPrefix(raw, "/") {
 		raw = "/" + raw
 	}
-	return canonical{raw: raw, decoded: normalizeSegments(decodeOnce(raw))}
+	return canonical{raw: raw, decoded: normalizeSegments(strings.ReplaceAll(decodeOnce(raw), "\\", "/"))}
 }
 
 // decodeOnce percent-decodes once, like JavaScript's decodeURIComponent. When the path holds a
@@ -160,7 +163,7 @@ func normalizeSegments(path string) string {
 var multiSlashRe = regexp.MustCompile(`/{2,}`)
 
 // matchesEither: a protection (Require, source maps, Collect.Skip, Ignore) applies when either
-// form matches.
+// form matches; build its matcher with protectionMatcher, which ignores case.
 func matchesEither(matcher func(string) bool, p canonical) bool {
 	return matcher(p.raw) || matcher(p.decoded)
 }

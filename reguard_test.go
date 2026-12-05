@@ -242,7 +242,12 @@ func until(ok func() bool) {
 	}
 }
 
-var browser = map[string]string{"sec-fetch-dest": "document", "sec-fetch-mode": "navigate", "accept": "text/html"}
+// chrome is a current Chrome's user agent.
+const chrome = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
+
+// browser is a person's browser navigating: its user agent, Accept-Language and fetch metadata
+// (one added header doesn't make a browser).
+var browser = map[string]string{"user-agent": chrome, "accept-language": "en-US,en;q=0.9", "sec-fetch-dest": "document", "sec-fetch-mode": "navigate", "accept": "text/html"}
 
 // with is headers plus more headers.
 func with(h map[string]string, more ...string) map[string]string {
@@ -719,12 +724,18 @@ func TestCollect(t *testing.T) {
 		get(t, base+"/api/orders/12345?email=a%40b.c", session)
 		get(t, base+"/missing/thing", tool)
 		_ = rg.Flush(context.Background())
+		// A tool's request goes out at once, so the events can span batches.
 		b := col.batches(t)
-		if len(b) != 1 || fmt.Sprint(b[0].Collect) != "map[addresses:hashed behavior:true pages:masked]" {
-			t.Fatalf("batches: %+v", b)
+		if len(b) == 0 {
+			t.Fatal("no batch")
+		}
+		for _, batch := range b {
+			if fmt.Sprint(batch.Collect) != "map[addresses:hashed behavior:true pages:masked]" {
+				t.Fatalf("batches: %+v", b)
+			}
 		}
 		var api, cookieless map[string]any
-		for _, e := range b[0].events(t) {
+		for _, e := range allEvents(t, col) {
 			if e["sid"] != nil {
 				api = e
 			} else {
@@ -749,8 +760,13 @@ func TestCollect(t *testing.T) {
 		get(t, base+"/robots.txt", tool)
 		_ = rg.Flush(context.Background())
 		posts := col.find("/_s/v1/server")
-		if len(posts) != 1 || strings.Contains(posts[0].Body, "orders") || strings.Contains(posts[0].Body, "12345") || strings.Contains(posts[0].Body, "email=") {
-			t.Fatalf("batch: %v", posts)
+		if len(posts) == 0 {
+			t.Fatal("no batch")
+		}
+		for _, post := range posts {
+			if strings.Contains(post.Body, "orders") || strings.Contains(post.Body, "12345") || strings.Contains(post.Body, "email=") {
+				t.Fatalf("batch: %v", posts)
+			}
 		}
 		for _, e := range allEvents(t, col) {
 			traits, _ := e["traits"].(map[string]any)
@@ -914,6 +930,9 @@ func TestPace(t *testing.T) {
 			if r := get(t, fmt.Sprintf("%s/docs/i-%d", base, i), nil); r.status != 200 {
 				t.Errorf("an internal request paced: %d", r.status)
 			}
+		}
+		if r := get(t, base+"/docs/s", map[string]string{"sec-fetch-dest": "document", "x-forwarded-for": "203.0.113.50"}); r.status != 429 {
+			t.Errorf("one added header doesn't make a browser: %d", r.status)
 		}
 		// Reguard hears about it at once, without waiting for the (here: hour-long) tick.
 		until(func() bool {

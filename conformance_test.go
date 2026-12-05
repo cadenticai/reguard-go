@@ -46,11 +46,11 @@ type vectorFile struct {
 		Out    *string `json:"out"`
 	} `json:"cookieValue"`
 	Verdicts []struct {
-		Why   string   `json:"why"`
-		Token string   `json:"token"`
-		Site  string   `json:"site"`
-		Sid   *string  `json:"sid"`
-		Out   *Verdict `json:"out"`
+		Why   string          `json:"why"`
+		Token string          `json:"token"`
+		Site  string          `json:"site"`
+		Sid   *string         `json:"sid"`
+		Out   *verdictPayload `json:"out"`
 	} `json:"verdicts"`
 	ResolveCollect []struct {
 		Input    any `json:"input"`
@@ -167,6 +167,15 @@ type vectorFile struct {
 			Decoded string `json:"decoded"`
 		} `json:"out"`
 	} `json:"canonicalPath"`
+	AddressKey []struct {
+		Address string `json:"address"`
+		Out     string `json:"out"`
+	} `json:"addressKey"`
+	PresentsAsBrowser []struct {
+		Why     string            `json:"why"`
+		Headers map[string]string `json:"headers"`
+		Out     bool              `json:"out"`
+	} `json:"presentsAsBrowser"`
 	PathRules []struct {
 		Patterns []string `json:"patterns"`
 		Target   string   `json:"target"`
@@ -300,6 +309,27 @@ type vectorFile struct {
 		} `json:"summaries"`
 		Scenarios []scenarioVector `json:"scenarios"`
 	} `json:"middleware"`
+}
+
+// verdictPayload is a verdict as its signed payload carries it (what Node's verifyVerdict returns):
+// the visitor is "vid" there, and any value, where Verdict.Visitor keeps only a visitor id.
+type verdictPayload struct {
+	V       int     `json:"v"`
+	Sid     string  `json:"sid"`
+	Site    string  `json:"site"`
+	Outcome string  `json:"outcome"`
+	Claims  []Claim `json:"claims"`
+	Exp     int64   `json:"exp"`
+	Vid     any     `json:"vid"`
+}
+
+// verdict is the Verdict a payload reads as.
+func (p verdictPayload) verdict() *Verdict {
+	claims := p.Claims
+	if claims == nil {
+		claims = []Claim{}
+	}
+	return &Verdict{V: p.V, Sid: p.Sid, Site: p.Site, Outcome: p.Outcome, Claims: claims, Exp: p.Exp, Visitor: visitorIDOf(p.Vid)}
 }
 
 type browserVector struct {
@@ -496,8 +526,8 @@ func TestConformancePure(t *testing.T) {
 				}
 				continue
 			}
-			if got == nil || !reflect.DeepEqual(normalized(t, got), normalized(t, c.Out)) {
-				t.Errorf("%s: got %s, want %s", c.Why, jsonOf(got), jsonOf(c.Out))
+			if want := c.Out.verdict(); got == nil || !reflect.DeepEqual(normalized(t, got), normalized(t, want)) {
+				t.Errorf("%s: got %s, want %s", c.Why, jsonOf(got), jsonOf(want))
 			}
 		}
 	})
@@ -652,7 +682,7 @@ func TestConformanceCoversEverySection(t *testing.T) {
 		"collectAttributes": true, "normalizeEndpoint": true, "privateUrl": true, "values": true, "describeExchange": true,
 		"isApiLike": true, "isSpeculative": true, "toolOf": true, "browserIncoherence": true, "watchworthy": true,
 		"paths": true, "allowance": true, "hmac": true, "normalizeIp": true, "clientAddress": true, "addressRanges": true, "canonicalPath": true,
-		"pathRules": true, "configErrors": true, "configValid": true, "flagged": true, "answers": true, "cspNonce": true,
+		"addressKey": true, "presentsAsBrowser": true, "pathRules": true, "configErrors": true, "configValid": true, "flagged": true, "answers": true, "cspNonce": true,
 		"renderScriptTag": true, "testCookie": true, "verdictVisitor": true, "pushedVisitor": true,
 		"webhookSignature": true, "apiRequests": true, "middleware": true,
 	}
@@ -733,10 +763,42 @@ func TestConformanceAddressesAndPaths(t *testing.T) {
 		}
 	})
 	t.Run("pathRules", func(t *testing.T) {
+		// either: a protection (Require, Collect.Skip, Ignore: protectionMatcher, ignoring case);
+		// both: an exemption (Block.Allow: skipMatcher, exact).
 		for _, c := range v.PathRules {
-			m, p := skipMatcher(c.Patterns), canonicalPath(c.Target)
-			if either, both := matchesEither(m, p), matchesBoth(m, p); either != c.Either || both != c.Both {
+			p := canonicalPath(c.Target)
+			if either, both := matchesEither(protectionMatcher(c.Patterns), p), matchesBoth(skipMatcher(c.Patterns), p); either != c.Either || both != c.Both {
 				t.Errorf("%v %q: got either %v both %v, want %v %v", c.Patterns, c.Target, either, both, c.Either, c.Both)
+			}
+		}
+	})
+	t.Run("addressKey", func(t *testing.T) {
+		if len(v.AddressKey) == 0 {
+			t.Fatal("no addressKey vectors")
+		}
+		for _, c := range v.AddressKey {
+			if got := addressKey(c.Address); got != c.Out {
+				t.Errorf("%q: got %q, want %q", c.Address, got, c.Out)
+			}
+		}
+	})
+	t.Run("presentsAsBrowser", func(t *testing.T) {
+		if len(v.PresentsAsBrowser) == 0 {
+			t.Fatal("no presentsAsBrowser vectors")
+		}
+		for _, c := range v.PresentsAsBrowser {
+			h := c.Headers
+			got := presentsAsBrowser(browserHeaders{UserAgent: h["user-agent"], AcceptLanguage: h["accept-language"], Accept: h["accept"], SecFetchMode: h["sec-fetch-mode"], SecFetchDest: h["sec-fetch-dest"], SecChUa: h["sec-ch-ua"]})
+			if got != c.Out {
+				t.Errorf("%s: got %v, want %v", c.Why, got, c.Out)
+			}
+			// The same headers on a request, as the middleware reads them.
+			r := httptest.NewRequest("GET", "/", nil)
+			for k, val := range h {
+				r.Header.Set(k, val)
+			}
+			if got := presentsAsBrowser(requestBrowserHeaders(r, nil)); got != c.Out {
+				t.Errorf("%s, from a request: got %v, want %v", c.Why, got, c.Out)
 			}
 		}
 	})
@@ -1669,16 +1731,26 @@ func TestConformanceMiddleware(t *testing.T) {
 			if len(posts) == 0 || tc.want.Batch == nil {
 				t.Fatalf("%s: %d batches sent (vector has batch: %v)", tc.name, len(posts), tc.want.Batch != nil)
 			}
-			if posts[0].Header.Get("Authorization") != tc.want.Authorization {
-				t.Errorf("%s: authorization header differs", tc.name)
-			}
-			var got struct {
+			// A tool's request goes out at once, so the events can span batches: read them as one.
+			type batchJSON struct {
 				Site    string           `json:"site"`
 				Collect any              `json:"collect"`
 				Events  []map[string]any `json:"events"`
 			}
-			if err := json.Unmarshal([]byte(posts[0].Body), &got); err != nil {
-				t.Fatal(err)
+			var got batchJSON
+			for i, post := range posts {
+				if post.Header.Get("Authorization") != tc.want.Authorization {
+					t.Errorf("%s: authorization header differs", tc.name)
+				}
+				var batch batchJSON
+				if err := json.Unmarshal([]byte(post.Body), &batch); err != nil {
+					t.Fatal(err)
+				}
+				if i > 0 && (batch.Site != got.Site || !reflect.DeepEqual(batch.Collect, got.Collect)) {
+					t.Errorf("%s: batch %d says %s %v, the first %s %v", tc.name, i, batch.Site, batch.Collect, got.Site, got.Collect)
+				}
+				got.Site, got.Collect = batch.Site, batch.Collect
+				got.Events = append(got.Events, batch.Events...)
 			}
 			if got.Site != tc.want.Batch.Site || !reflect.DeepEqual(got.Collect, tc.want.Batch.Collect) {
 				t.Errorf("%s: batch %s %v, want %s %v", tc.name, got.Site, got.Collect, tc.want.Batch.Site, tc.want.Batch.Collect)

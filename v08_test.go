@@ -758,7 +758,7 @@ func TestKeysStatusAndLogs(t *testing.T) {
 		get(t, base+"/api/y", nil)
 		until(func() bool { return strings.Contains(logs.String(), "dry run:") })
 		time.Sleep(300 * time.Millisecond)
-		line := regexp.MustCompile(`INFO reguard: dry run: would have answered (\d+) requests in the last minute \(([a-z_]+ \d+(?:, [a-z_]+ \d+)*)\)`)
+		line := regexp.MustCompile(`INFO reguard: dry run: would have answered (\d+) requests? in the last minute \(([a-z_]+ \d+(?:, [a-z_]+ \d+)*)\)`)
 		total, lines := 0, 0
 		for _, m := range line.FindAllStringSubmatch(logs.String(), -1) {
 			lines++

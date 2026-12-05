@@ -83,8 +83,9 @@ type Verdict struct {
 	Exp int64 `json:"exp"`
 	// Visitor is Reguard's id for the visitor ("vis_" and 22 characters; "" from collectors before
 	// 0.9, and for anything else): stable across its page loads and signed with the rest. Look it
-	// up with Reguard.Visitor (or Client.Visitor), or match it to webhook events.
-	Visitor string `json:"vid,omitempty"`
+	// up with Reguard.Visitor (or Client.Visitor), or match it to webhook events. (The signed
+	// payload calls it "vid"; verifyVerdict reads that with a struct of its own.)
+	Visitor string `json:"visitor,omitempty"`
 	// Source is where the claims came from.
 	Source VerdictSource `json:"source,omitempty"`
 }

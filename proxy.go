@@ -13,13 +13,15 @@ import (
 )
 
 // Never passed to Reguard: connection-level headers, and the visitor's credentials for your site.
+// (Accept-Encoding is set apart: see proxy.)
 var notForwarded = map[string]bool{
 	"connection": true, "keep-alive": true, "proxy-authenticate": true, "proxy-authorization": true,
 	"te": true, "trailer": true, "transfer-encoding": true, "upgrade": true, "host": true,
 	"content-length": true, "expect": true, "accept-encoding": true, "cookie": true, "authorization": true,
 }
 
-// Stripped from Reguard's answers (Set-Cookie is passed on separately, every one of them).
+// Stripped from Reguard's answers (Set-Cookie is passed on separately, every one of them), except
+// Content-Encoding and Content-Length when the body is passed on as Reguard sent it (see proxy).
 var stripFromResponse = map[string]bool{
 	"content-encoding": true, "content-length": true, "transfer-encoding": true,
 	"connection": true, "keep-alive": true, "set-cookie": true,
@@ -131,8 +133,9 @@ func (rg *Reguard) proxyFailed(err error) {
 }
 
 // proxy serves /_s/* (the browser script and its reports) by passing it to Reguard, so the script
-// is first-party on your domain. Only Reguard's own _s cookie is passed on, never yours. Each call
-// is limited by Options.Timeout.
+// is first-party on your domain. Only Reguard's own _s cookie is passed on, never yours. The
+// browser's Accept-Encoding goes along, so the script comes back compressed for the browser and
+// goes to it as it came. Each call is limited by Options.Timeout.
 func (rg *Reguard) proxy(w http.ResponseWriter, r *http.Request, p canonical, target string, addr resolvedAddress) {
 	var body io.Reader
 	var size int64
@@ -160,6 +163,14 @@ func (rg *Reguard) proxy(w http.ResponseWriter, r *http.Request, p canonical, ta
 		return
 	}
 	req.Header = rg.headersForReguard(r, addr)
+	// Set explicitly, the browser's Accept-Encoding makes Go's Transport hand the answer over as it
+	// came: it decompresses only what it asked for itself. Without one, it asks for gzip and
+	// decompresses, which a browser that sent none needs anyway.
+	encoded := false
+	if ae := headerValue(r, "accept-encoding"); strings.TrimSpace(ae) != "" && validHeaderValue(ae) {
+		req.Header.Set("Accept-Encoding", ae)
+		encoded = true
+	}
 	req.ContentLength = size
 	res, err := rg.client.Do(req)
 	if err != nil {
@@ -176,11 +187,16 @@ func (rg *Reguard) proxy(w http.ResponseWriter, r *http.Request, p canonical, ta
 	if rg.proxyFailing.CompareAndSwap(true, false) {
 		rg.log.info("passing /_s/* to Reguard again")
 	}
+	// raw: the body is exactly what Reguard sent, so its Content-Encoding and Content-Length still
+	// describe it and go along with it.
+	raw := encoded && !res.Uncompressed
 	h := w.Header()
 	for name, vals := range res.Header {
-		if !stripFromResponse[strings.ToLower(name)] {
-			h[name] = vals
+		k := strings.ToLower(name)
+		if stripFromResponse[k] && !(raw && (k == "content-encoding" || k == "content-length")) {
+			continue
 		}
+		h[name] = vals
 	}
 	if cookies := res.Header.Values("Set-Cookie"); len(cookies) > 0 {
 		h["Set-Cookie"] = cookies

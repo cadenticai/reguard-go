@@ -20,7 +20,7 @@ import (
 )
 
 // Version of this SDK.
-const Version = "0.10.0"
+const Version = "0.10.1"
 
 // DefaultCollector is where Reguard answers.
 const DefaultCollector = "https://api.reguard.site"
@@ -29,6 +29,8 @@ const DefaultCollector = "https://api.reguard.site"
 type Reguard struct {
 	enabled bool
 	log     *logger
+	// since: when New made it, for Status without a key (with one, the health's own).
+	since time.Time
 
 	site      string
 	key       string
@@ -75,6 +77,7 @@ type Reguard struct {
 	badSignatures int
 	readsSince    int64
 	dryCounts     map[Reason]int
+	lastUrgent    int64 // when a summary last went out at once (Unix ms)
 
 	proxyFailing atomic.Bool
 
@@ -162,7 +165,7 @@ func New(opts Options) (*Reguard, error) {
 		default:
 			log.once("no-key", level, fmt.Sprintf("REGUARD_KEY isn't a Reguard key (expected rgk.<site>.v<n>.<secret>; got %s). Passing every request through.", keyShape(key)))
 		}
-		return &Reguard{log: log}, nil
+		return &Reguard{log: log, since: time.Now()}, nil
 	}
 
 	site := parsed.Site
@@ -217,14 +220,16 @@ func New(opts Options) (*Reguard, error) {
 	}
 	rg.client = proxyClient(cfg.httpClient)
 	rg.api = newClient(key, collector, rg.client, cfg.timeout)
-	rg.skipped = skipMatcher(rg.collect.Skip)
+	// Protections ignore case (routers that match paths case-insensitively serve /API/x as /api/x);
+	// exemptions match exactly.
+	rg.skipped = protectionMatcher(rg.collect.Skip)
 	if len(cfg.ignore) > 0 {
-		rg.ignored = skipMatcher(cfg.ignore)
+		rg.ignored = protectionMatcher(cfg.ignore)
 	}
 	b := rg.block
 	if b != nil {
 		if b.require != nil {
-			rg.required = skipMatcher(b.require)
+			rg.required = protectionMatcher(b.require)
 		}
 		if len(b.allow) > 0 {
 			rg.allowed = skipMatcher(b.allow)
@@ -357,10 +362,16 @@ type Status struct {
 	Blocking string `json:"blocking"`
 }
 
+// processStart is when this package was loaded: a nil *Reguard's Status has been off since then.
+var processStart = time.Now()
+
 // Status reports whether Reguard is on and reachable.
 func (rg *Reguard) Status() Status {
-	if rg == nil || !rg.enabled {
-		return Status{Collector: HealthOff, Since: time.Now(), Blocking: "off"}
+	if rg == nil {
+		return Status{Collector: HealthOff, Since: processStart, Blocking: "off"}
+	}
+	if !rg.enabled {
+		return Status{Collector: HealthOff, Since: rg.since, Blocking: "off"}
 	}
 	state, since, lastError := rg.health.snapshot()
 	if !rg.forward {
@@ -395,10 +406,16 @@ func (rg *Reguard) ScriptTag(nonce string) template.HTML {
 
 // Handler wraps next: Reguard's paths are served, pages get the tag, the verdict is put on every
 // request's context, flagged visitors are answered (with Block) and requests are summarized.
-// Without a key it only puts a nil verdict on the context.
+// Without a key it only puts a nil verdict on the context, and keeps one an outer instance already
+// put there (a test's own keyed middleware around the app's).
 func (rg *Reguard) Handler(next http.Handler) http.Handler {
 	if rg == nil || !rg.enabled {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { next.ServeHTTP(w, withState(r, nil, nil)) })
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if stateOf(r.Context()) == nil {
+				r = withState(r, nil, nil)
+			}
+			next.ServeHTTP(w, r)
+		})
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { rg.serve(w, r, next) })
 }
@@ -432,8 +449,13 @@ func headerValue(r *http.Request, name string) string {
 
 func cookieHeader(r *http.Request) string { return strings.Join(r.Header.Values("Cookie"), "; ") }
 
-// visitorHash is a keyed hash of the visitor's address (never the address itself).
+// visitorHash is a keyed hash of the visitor's address (never the address itself): what
+// summaries, pushed flags, the /_s/* visitor header, pace and grace key a visitor by. An IPv6
+// address counts by its /64 (addressKey), which its owner can rotate through freely.
 func visitorHash(secret, address string) string {
+	if k := addressKey(address); k != "" {
+		address = k
+	}
 	return b64url(mac(secret, "visitor:"+address))[:22]
 }
 
@@ -864,9 +886,10 @@ func (rg *Reguard) paceOf(rw *responseWriter, r *http.Request, p canonical, a re
 		return "" // your own servers are never paced
 	}
 	now := float64(nowMs())
-	// Browsers send Sec-Fetch-* on everything: they are never paced by address, so people behind
-	// one office or carrier address are never slowed.
-	_, browser := header(r, "sec-fetch-dest")
+	// A person's browser (fetch metadata, Accept-Language, client hints that match) is never paced
+	// by address, so people behind one office or carrier address are never slowed; one added header
+	// isn't enough.
+	browser := presentsAsBrowser(requestBrowserHeaders(r, nil))
 	var tool *toolMatch
 	if !browser {
 		tool = toolOf(headerValue(r, "user-agent"))
@@ -975,8 +998,10 @@ func (rg *Reguard) watchSignatures(cookies string) {
 
 // pushedFor is what the collector last said about this request's session or visitor; nil when
 // nothing is flagged. Visitor flags are keyed by the address, which offices and carriers share:
-// they only apply to requests without a verified verdict from a public address, never to a
-// person's live session or your own servers.
+// they only apply to requests without a verified verdict from a public address that don't present
+// as a person's browser, never to a person's live session or your own servers. A browser runs the
+// page and earns its own verdict, so a claim about its address (a scanner on the same office or
+// carrier network) never applies to it, even before that verdict.
 func (rg *Reguard) pushedFor(r *http.Request, verified bool, a resolvedAddress) *Verdict {
 	rg.mu.Lock()
 	empty := len(rg.pushed) == 0
@@ -989,7 +1014,7 @@ func (rg *Reguard) pushedFor(r *http.Request, verified bool, a resolvedAddress) 
 	if sid != "" {
 		keys = append(keys, "s:"+sid)
 	}
-	if rg.collect.Addresses != "off" && !verified && !a.internal && a.address != "" {
+	if rg.collect.Addresses != "off" && !verified && !a.internal && a.address != "" && !presentsAsBrowser(requestBrowserHeaders(r, nil)) {
 		keys = append(keys, "v:"+visitorHash(rg.secret, a.address))
 	}
 	now := nowMs()

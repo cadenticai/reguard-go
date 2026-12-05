@@ -43,7 +43,8 @@ const (
 	// ClientIPHeader: the first address in ClientIP.Header (e.g. "CloudFront-Viewer-Address").
 	ClientIPHeader ClientIPMode = "header"
 	// ClientIPHops: the ClientIP.Hops-th X-Forwarded-For entry from the right (each of your proxies
-	// appends one).
+	// appends one). A request with fewer entries came around some of them: its chain is read right
+	// to left past your own hops, never by taking an entry the client may have written.
 	ClientIPHops ClientIPMode = "hops"
 	// ClientIPProxies: X-Forwarded-For read from the right, skipping ClientIP.Proxies as well.
 	ClientIPProxies ClientIPMode = "proxies"
@@ -262,6 +263,22 @@ func inRanges(a netip.Addr, ranges []netip.Prefix) bool {
 	return false
 }
 
+// addressKey is what pace, claims and visitor hashes key an address by: an IPv6 address by its /64
+// (one host or home network's whole block, which its owner can rotate through freely), an IPv4 one
+// as it is. "" for anything that isn't an address.
+func addressKey(address string) string {
+	ip := normalizeIP(address)
+	if ip == "" || !strings.Contains(ip, ":") {
+		return ip
+	}
+	a, _ := parseIP(ip)
+	p, err := a.Prefix(64)
+	if err != nil {
+		return ""
+	}
+	return p.String()
+}
+
 // isPublicIP: a visitor's address could be this one (not private, shared, loopback, link-local
 // or unspecified).
 func isPublicIP(address string) bool {
@@ -388,13 +405,15 @@ func resolveClientAddress(req addressRequest, mode clientIPConfig, platform stri
 		return addressResult(peer, "socket")
 	case ClientIPHops:
 		// Each of your Hops proxies appends one entry, so the visitor is the Hops-th from the right,
-		// counted in X-Forwarded-For alone: the same with or without a connecting peer. A request
-		// that came around some of them carries fewer entries; the leftmost is then the nearest.
+		// counted in X-Forwarded-For alone: the same with or without a connecting peer.
+		// Fewer entries than proxies: the request came around some of them, so no entry is known to
+		// be a proxy's. It's read as the default chain is (your own hops skipped, the connecting
+		// address when it's public), never by taking an entry the client may have written.
 		xff := forwardedOf(req)
-		if len(xff) == 0 {
-			return addressResult(peer, "socket")
+		if len(xff) < mode.hops {
+			return walk(req, nil, "hops", false)
 		}
-		return addressResult(xff[max(0, len(xff)-mode.hops)], "hops")
+		return addressResult(xff[len(xff)-mode.hops], "hops")
 	case ClientIPProxies:
 		return walk(req, mode.proxies, "proxies", false)
 	}

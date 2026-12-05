@@ -71,6 +71,8 @@ const (
 	maxPushed       = 50_000
 	replyLimit      = 1 << 20
 	exchangeBodyCap = 65_536
+	// urgentEvery: a tool's request sends the queue at once at most this often (milliseconds).
+	urgentEvery = 500
 )
 
 func optionalHeader(r *http.Request, name string) *string {
@@ -88,25 +90,12 @@ func (rg *Reguard) record(rw *responseWriter, status int) {
 	url := rw.target
 	path := pathOf(url)
 	secure := secureRequest(r)
+	// A tool at work: a client that isn't a browser, or asks for what only tools ask for.
+	tool := watchworthy(watchInput{browserHeaders: requestBrowserHeaders(r, secure), Path: path, Status: status})
 	if sid == "" && rw.decision == nil {
 		// Requests without a session can only be grouped by the visitor's address: with addresses
 		// "off" there is nothing to group them by, so they are not sent at all.
-		if !rg.watchSessionless || rg.collect.Addresses == "off" {
-			return
-		}
-		watch := watchworthy(watchInput{
-			browserHeaders: browserHeaders{
-				UserAgent:      headerValue(r, "user-agent"),
-				AcceptLanguage: headerValue(r, "accept-language"),
-				Accept:         headerValue(r, "accept"),
-				SecFetchMode:   headerValue(r, "sec-fetch-mode"),
-				SecChUa:        headerValue(r, "sec-ch-ua"),
-				Secure:         secure,
-			},
-			Path:   path,
-			Status: status,
-		})
-		if !watch {
+		if !rg.watchSessionless || rg.collect.Addresses == "off" || !tool {
 			return
 		}
 	}
@@ -199,9 +188,17 @@ func (rg *Reguard) record(rw *responseWriter, status int) {
 		return
 	}
 	rg.queue = append(rg.queue, e)
+	// A decision (going faster than a person, a block) or a tool's request (a session lifted into a
+	// script, a scanner): Reguard judges now, not at the next tick; at most twice a second. The
+	// background sender sends it, never this request.
+	now := nowMs()
+	urgent := rw.decision != nil || (tool && now-rg.lastUrgent >= urgentEvery)
+	if urgent {
+		rg.lastUrgent = now
+	}
 	rg.mu.Unlock()
-	if rw.decision != nil {
-		rg.flushSoon() // a decision (a block, going faster than a person): Reguard judges now
+	if urgent {
+		rg.flushSoon()
 	}
 }
 
@@ -216,8 +213,8 @@ func (rg *Reguard) flushSoon() {
 	}
 }
 
-// loop sends summaries in the background (on a tick, or at once after a decision) and, in a dry
-// run, logs once a minute what Reguard would have answered.
+// loop sends summaries in the background (on a tick, or at once after a decision or a tool's
+// request) and, in a dry run, logs once a minute what Reguard would have answered.
 func (rg *Reguard) loop(dry bool) {
 	defer close(rg.done)
 	var flushTick, dryTick <-chan time.Time
@@ -264,7 +261,11 @@ func (rg *Reguard) logDryRun() {
 	rg.dryCounts = map[Reason]int{}
 	rg.mu.Unlock()
 	if total > 0 {
-		rg.log.info(fmt.Sprintf("dry run: would have answered %d requests in the last minute (%s)", total, strings.Join(parts, ", ")))
+		plural := "s"
+		if total == 1 {
+			plural = ""
+		}
+		rg.log.info(fmt.Sprintf("dry run: would have answered %d request%s in the last minute (%s)", total, plural, strings.Join(parts, ", ")))
 	}
 }
 

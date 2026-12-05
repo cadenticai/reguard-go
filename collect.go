@@ -160,13 +160,25 @@ func (c Collect) value() map[string]any {
 }
 
 // skipMatcher matches skip patterns: `*` matches any characters (slashes included), and a pattern
-// ending in "/*" also matches the path without it. Query and fragment are ignored.
-func skipMatcher(patterns []string) func(path string) bool {
+// ending in "/*" also matches the path without it. Query and fragment are ignored. Exemptions
+// (Block.Allow) match exactly; protections use protectionMatcher.
+func skipMatcher(patterns []string) func(path string) bool { return pathMatcher(patterns, false) }
+
+// protectionMatcher matches protections (Require, Collect.Skip, Ignore): as skipMatcher, ignoring
+// case, since routers that match paths case-insensitively serve /API/x as /api/x. Patterns are
+// ASCII (checkPaths), so ASCII case is all there is to ignore, as JavaScript's /i (without /u)
+// does for the Node SDK.
+func protectionMatcher(patterns []string) func(path string) bool { return pathMatcher(patterns, true) }
+
+func pathMatcher(patterns []string, ignoreCase bool) func(path string) bool {
 	if len(patterns) == 0 {
 		return func(string) bool { return false }
 	}
 	res := make([]*regexp.Regexp, 0, len(patterns))
 	for _, p := range patterns {
+		if ignoreCase {
+			p = asciiLower(p)
+		}
 		tail := strings.HasSuffix(p, "/*")
 		body := p
 		if tail {
@@ -185,6 +197,9 @@ func skipMatcher(patterns []string) func(path string) bool {
 	return func(path string) bool {
 		if i := strings.IndexAny(path, "?#"); i >= 0 {
 			path = path[:i]
+		}
+		if ignoreCase {
+			path = asciiLower(path)
 		}
 		for _, re := range res {
 			if re.MatchString(path) {

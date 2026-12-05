@@ -1,6 +1,7 @@
 package reguard
 
 import (
+	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
@@ -76,9 +77,25 @@ type browserHeaders struct {
 	AcceptLanguage string
 	Accept         string
 	SecFetchMode   string
-	SecChUa        string
+	// SecFetchDest is read only by presentsAsBrowser.
+	SecFetchDest string
+	SecChUa      string
 	// Secure: whether the request reached a secure origin; nil when nothing says.
 	Secure *bool
+}
+
+// requestBrowserHeaders are the headers of r that say whether it behaves like a browser, with
+// secure as secureRequest gives it (nil assumes a secure origin).
+func requestBrowserHeaders(r *http.Request, secure *bool) browserHeaders {
+	return browserHeaders{
+		UserAgent:      headerValue(r, "user-agent"),
+		AcceptLanguage: headerValue(r, "accept-language"),
+		Accept:         headerValue(r, "accept"),
+		SecFetchMode:   headerValue(r, "sec-fetch-mode"),
+		SecFetchDest:   headerValue(r, "sec-fetch-dest"),
+		SecChUa:        headerValue(r, "sec-ch-ua"),
+		Secure:         secure,
+	}
 }
 
 var (
@@ -135,6 +152,22 @@ func browserIncoherence(h browserHeaders) []string {
 		}
 	}
 	return reasons
+}
+
+// presentsAsBrowser: the request presents as a person's browser: a browser's user agent (not a
+// tool's; a headless browser runs the page like any other), the fetch metadata every current
+// browser sends to a secure origin (Sec-Fetch-Dest), and nothing incoherent (Accept-Language
+// present, client hints matching the user agent). A script that adds one browser header doesn't
+// pass. Such requests run the page and earn their own verdict: pace and claims keyed by an address
+// never apply to them.
+func presentsAsBrowser(h browserHeaders) bool {
+	if !mozillaRe.MatchString(h.UserAgent) || h.SecFetchDest == "" {
+		return false
+	}
+	if tool := toolOf(h.UserAgent); tool != nil && tool.Family != "headless_browser" {
+		return false
+	}
+	return len(browserIncoherence(h)) == 0
 }
 
 // pathTraitsT is what a path says without the path itself (sent in place of it with Collect.Pages

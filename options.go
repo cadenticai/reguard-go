@@ -25,7 +25,7 @@ type Options struct {
 	// original source never leaves your server (requests for maps are still reported);
 	// SourceMapsAllow serves them. Default: deny while Block enforces anything, else allow.
 	SourceMaps SourceMapPolicy
-	// Ignore lists paths never summarized, e.g. []string{"/healthz"}.
+	// Ignore lists paths never summarized, e.g. []string{"/healthz"} (matched ignoring case).
 	Ignore []string
 	// IgnoreIf decides per request that it is never summarized.
 	IgnoreIf func(*http.Request) bool
@@ -89,7 +89,8 @@ type Block struct {
 	// pace first). Set DryRun or DryRunReasons, not both.
 	DryRunReasons []Reason
 	// Allow lists paths never blocked, paced or required, e.g. webhooks and health checks
-	// ([]string{"/webhooks/*"}). A request is exempt only when its raw and decoded paths match.
+	// ([]string{"/webhooks/*"}). A request is exempt only when its raw and decoded paths both match
+	// exactly, case included.
 	Allow []string
 	// AllowIf exempts requests decided per request (after Allow), e.g. calls carrying an internal
 	// token.
@@ -104,9 +105,12 @@ type Block struct {
 	// that never ran the page) is refused with 429. A page's own first calls can come before its
 	// script reports, so each tagged page a visitor is served opens a short grace. Leave out routes
 	// your integrations call with API keys. CORS preflights are never judged, and while Reguard
-	// can't take your summaries these routes stay open.
+	// can't take your summaries these routes stay open. Paths match ignoring case, in their raw and
+	// decoded forms (a backslash read as "/").
 	Require []string
-	// RequireMaxAge is how old a verdict may be on Require routes: 1s to 10m, default 60s.
+	// RequireMaxAge is how old a verdict may be on Require routes: 1s to 10m, default 60s. The tag
+	// asks pages to refresh their verdict every half of it while they call your API, but never
+	// more often than every 5 seconds.
 	RequireMaxAge time.Duration
 	// RequireGrace is the grace after each tagged page (up to 10m, default 15s; None: none), and
 	// RequireGraceRequests the calls allowed in it (up to 100000, default 30; None: none).
@@ -130,13 +134,15 @@ type Block struct {
 // Pace limits, each a burst then a steady rate. Zero fields take their defaults, field by field.
 type Pace struct {
 	// Documents: pages served as HTML to clients that don't present as a browser, per visitor
-	// address (default 30, then 1 a second). Browsers send Sec-Fetch headers and are never paced
-	// by address; JSON and other answers never count.
+	// address (an IPv6 address by its /64; default 30, then 1 a second). A person's browser (a
+	// browser's user agent with Accept-Language and fetch metadata that agree with it) is never
+	// paced by address; one added header doesn't make a browser. JSON and other answers never
+	// count.
 	Documents PaceRate
 	// API: calls on Require routes, per page session (default 60, then 5 a second).
 	API PaceRate
-	// NotFound: not-found answers to clients that don't present as a browser, per address
-	// (default 20, then 1 every 2 seconds); past it, the address cools down.
+	// NotFound: not-found answers to clients that don't present as a browser, per address (an IPv6
+	// address by its /64; default 20, then 1 every 2 seconds); past it, the address cools down.
 	NotFound PaceRate
 }
 
@@ -167,6 +173,6 @@ type Collect struct {
 	// NoRequests stops request summaries from your server.
 	NoRequests bool
 	// Skip lists pages Reguard never runs on or reports, e.g. "/account/*" (which also covers
-	// "/account"). `*` matches anything.
+	// "/account"), matched ignoring case. `*` matches anything.
 	Skip []string
 }
