@@ -135,7 +135,7 @@ func TestHelpers(t *testing.T) {
 	if !strings.HasPrefix(reguardtest.Key(""), "rgk.test-site.v1.") {
 		t.Error(`Key("") is for "test-site"`)
 	}
-	if c := reguardtest.Claim(reguard.LabelREA, reguard.StageCandidate); c != (reguard.Claim{Rule: "test.claim.rea", Label: reguard.LabelREA, Stage: reguard.StageCandidate}) {
+	if c := reguardtest.Claim(reguard.LabelReverseEngineering, reguard.StageCandidate); c != (reguard.Claim{Rule: "test.claim.reverse_engineering", Label: reguard.LabelReverseEngineering, Stage: reguard.StageCandidate}) {
 		t.Errorf("Claim: %+v", c)
 	}
 	for _, bad := range []string{"", "bare_secret", "rgk.site.v1"} {
@@ -199,7 +199,7 @@ func TestWithTheMiddleware(t *testing.T) {
 	if status, body := get(expired); status != 200 || strings.Contains(body, "old_session_1") {
 		t.Errorf("expired: %d %q", status, body)
 	}
-	other, _ := reguardtest.Cookie(reguardtest.Key("shop"), reguardtest.WithClaims(reguardtest.Claim(reguard.LabelREA, "")))
+	other, _ := reguardtest.Cookie(reguardtest.Key("shop"), reguardtest.WithClaims(reguardtest.Claim(reguard.LabelReverseEngineering, "")))
 	if status, _ := get(other); status != 200 {
 		t.Errorf("signed with another key: %d", status)
 	}

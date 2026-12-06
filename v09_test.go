@@ -58,7 +58,7 @@ func TestVisitorOnVerdicts(t *testing.T) {
 	})
 
 	t.Run("merged: the first valid visitor, the browser's, else the pushed one's", func(t *testing.T) {
-		claim := Claim{Rule: "r", Label: LabelREA, Stage: StageAlert}
+		claim := Claim{Rule: "r", Label: LabelReverseEngineering, Stage: StageAlert}
 		pushed := pushedVerdict(sidA, "shop", []Claim{claim}, 0, vidB)
 		browser := &Verdict{V: 1, Sid: sidA, Site: "shop", Outcome: "insufficient_evidence", Claims: []Claim{}, Visitor: vidA, Source: SourceBrowser}
 		if v := mergeVerdicts(browser, pushed); v.Visitor != vidA || v.Source != SourceBoth {
@@ -307,7 +307,7 @@ func TestClientCalls(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("a visitor, every field", func(t *testing.T) {
-		rt := apiAnswer(200, `{"visitor":{"id":"`+vidA+`","caught":true,"kind":"browser","labels":["rea","unauthorized_extraction"],"stage":"enforce",
+		rt := apiAnswer(200, `{"visitor":{"id":"`+vidA+`","caught":true,"kind":"browser","labels":["reverse_engineering","unauthorized_extraction"],"stage":"enforce",
 			"firstSeen":"2026-12-01T10:00:00.000Z","lastSeen":"2026-12-01T10:05:00.000Z","caughtAt":"2026-12-01T10:01:00.000Z","userAgent":"Mozilla/5.0","firstPage":"/",
 			"counts":{"catches":2,"blocked":3,"wouldBlock":4,"returns":1},
 			"catches":[{"rule":"extraction.claim.x","label":"unauthorized_extraction","stage":"enforce","at":"2026-12-01T10:01:00.000Z","page":null,"evidence":[{"rule":"signal.y","observed":{"pages":12}}]}],
@@ -320,7 +320,7 @@ func TestClientCalls(t *testing.T) {
 		}
 		zero := 0
 		want := &VisitorStatus{
-			ID: vidA, Caught: true, Kind: "browser", Labels: []Label{LabelREA, LabelUnauthorizedExtraction}, Stage: StageEnforce,
+			ID: vidA, Caught: true, Kind: "browser", Labels: []Label{LabelReverseEngineering, LabelUnauthorizedExtraction}, Stage: StageEnforce,
 			FirstSeen: "2026-12-01T10:00:00.000Z", LastSeen: "2026-12-01T10:05:00.000Z", CaughtAt: "2026-12-01T10:01:00.000Z", UserAgent: "Mozilla/5.0", FirstPage: "/",
 			Counts:   VisitorCounts{Catches: 2, Blocked: 3, WouldBlock: 4, Returns: 1},
 			Catches:  []VisitorCatch{{Rule: "extraction.claim.x", Label: LabelUnauthorizedExtraction, Stage: StageEnforce, At: "2026-12-01T10:01:00.000Z", Evidence: []VisitorEvidence{{Rule: "signal.y", Observed: map[string]any{"pages": float64(12)}}}}},
@@ -572,7 +572,7 @@ func TestVerifyWebhook(t *testing.T) {
 	const secret = "rgwh_test"
 	const ts = int64(1_800_000_000)
 	at := time.Unix(ts, 0)
-	body := []byte(`{"id":"evt_9","type":"visitor.returned","created":1800000000,"site":"shop","data":{"visitor":{"id":"` + vidA + `","caught":true,"labels":["rea"]},"returned":{"visitor":"` + vidB + `","reason":"network_device","gapSeconds":12,"cookieCleared":true}}}`)
+	body := []byte(`{"id":"evt_9","type":"visitor.returned","created":1800000000,"site":"shop","data":{"visitor":{"id":"` + vidA + `","caught":true,"labels":["reverse_engineering"]},"returned":{"visitor":"` + vidB + `","reason":"network_device","gapSeconds":12,"cookieCleared":true}}}`)
 	good := sign.WebhookMAC(secret, ts, body)
 	header := whSign("1800000000", good)
 	code := func(e *Event, err error) string {

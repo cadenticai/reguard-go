@@ -470,7 +470,7 @@ func TestVerdicts(t *testing.T) {
 		mu.Unlock()
 	})
 	get(t, base, map[string]string{"cookie": flaggedCookie(t)})
-	if len(got) != 2 || got[0] == nil || got[0].Sid != sidA || !got[0].IsFlagged() || got[0].Flagged([]Label{LabelREA}, "") || got[0] != got[1] {
+	if len(got) != 2 || got[0] == nil || got[0].Sid != sidA || !got[0].IsFlagged() || got[0].Flagged([]Label{LabelReverseEngineering}, "") || got[0] != got[1] {
 		t.Fatalf("verified verdict: %+v", got)
 	}
 	if got[0].Flagged(nil, "alert") {
@@ -519,7 +519,7 @@ func TestBlocking(t *testing.T) {
 	if r := get(t, base+"/_s/sdk.js", map[string]string{"cookie": cookie}); r.status != 200 {
 		t.Errorf("/_s/* blocked: %d", r.status)
 	}
-	base, _ = app(t, col, Options{Block: &Block{Labels: []Label{LabelREA}}}, pageOrAPI)
+	base, _ = app(t, col, Options{Block: &Block{Labels: []Label{LabelReverseEngineering}}}, pageOrAPI)
 	if r := get(t, base, map[string]string{"cookie": cookie}); r.status != 200 {
 		t.Errorf("labels: %d", r.status)
 	}
@@ -565,7 +565,7 @@ func TestBlockingWithoutTheBrowser(t *testing.T) {
 	if r := get(t, base+"/api/items", map[string]string{"cookie": freshCookie(t, strings.Repeat("c", 24)), "x-forwarded-for": "203.0.113.40"}); r.status != 200 {
 		t.Errorf("neighbour: %d", r.status)
 	}
-	narrow, _ := app(t, col, Options{Block: &Block{Labels: []Label{LabelREA}}, FlushInterval: 20 * time.Millisecond}, pageOrAPI)
+	narrow, _ := app(t, col, Options{Block: &Block{Labels: []Label{LabelReverseEngineering}}, FlushInterval: 20 * time.Millisecond}, pageOrAPI)
 	if r := get(t, narrow+"/api/items", map[string]string{"cookie": "_s=" + sid}); r.status != 200 {
 		t.Errorf("narrow labels: %d", r.status)
 	}

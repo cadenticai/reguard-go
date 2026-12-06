@@ -43,12 +43,12 @@ type Label string
 
 // The labels.
 const (
-	LabelREA                    Label = "rea"
+	LabelReverseEngineering     Label = "reverse_engineering"
 	LabelAutomatedExploration   Label = "automated_exploration"
 	LabelUnauthorizedExtraction Label = "unauthorized_extraction"
 )
 
-var labels = []Label{LabelREA, LabelAutomatedExploration, LabelUnauthorizedExtraction}
+var labels = []Label{LabelReverseEngineering, LabelAutomatedExploration, LabelUnauthorizedExtraction}
 
 // Claim is one conclusion Reguard reached about a visit.
 type Claim struct {
