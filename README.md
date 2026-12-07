@@ -2,17 +2,17 @@
 
 Reguard for your Go server. Reguard spots tools that take your web app apart or copy it (REA, AI
 browser agents, crawlers, scanners, site copiers, source-map downloaders) and tells your server,
-so you can slow them down. Normal visitors see nothing.
+so you can respond your way. Normal visitors see nothing.
 
 ```bash
 go get reguard.site/reguard
 ```
 
 Put your site key in the server's environment as `REGUARD_KEY` (it looks like
-`rgk.your-site.v1.…`; copy it from https://reguard.site/app/). Then wrap your handler:
+`rgk.your-site.v1.…`; copy it from https://reguard.site/app/, under API keys). Then wrap your handler:
 
 ```go
-rg, err := reguard.New(reguard.Options{})
+rg, err := reguard.New(reguard.Options{Key: os.Getenv("REGUARD_KEY")})
 if err != nil {
 	log.Fatal(err) // a *reguard.ConfigError names the option, e.g. "Block.MinStage"
 }
@@ -32,7 +32,8 @@ _ = srv.Shutdown(ctx) // stop taking requests, finish the ones in flight
 _ = rg.Close(ctx)     // then send the last summaries
 ```
 
-The middleware serves `/_s/*` from your own domain, adds the Reguard script tag to your HTML pages,
+Reguard runs on your server and in your visitors' browsers, and the middleware sets up both: it
+serves `/_s/*` from your own domain, adds the Reguard script tag to your HTML pages,
 puts each visitor's verdict on the request, and sends Reguard short request summaries: hashes and
 shapes, never values. Addresses are sent only as a keyed hash. With no `REGUARD_KEY` it passes
 everything through (and logs that once), so local development keeps working. Options are checked
@@ -59,38 +60,38 @@ srv := &http.Server{Handler: rg.Handler(e)}
 With gorilla/mux, wrap the router too: its `Use` runs only on matched routes. fiber (fasthttp) is
 not supported: it isn't `net/http`.
 
-## Reading the verdict
+Check it, with your app running (needs Node 20+):
+
+```bash
+npx reguard check http://localhost:8080
+```
+
+## If a session is flagged
 
 ```go
 v := reguard.FromRequest(r) // gin: c.Request, echo: c.Request(); nil when there is none
 if v.IsFlagged() {          // nil-safe
-	// slow down, show less, log it
+	// your response here
 }
 v.Flagged([]reguard.Label{reguard.LabelUnauthorizedExtraction}, reguard.StageAlert) // narrower
 // v.Source: SourceBrowser (signed cookie), SourceServer (claims pushed to your server) or SourceBoth
 ```
 
-## Blocking: dry run first
+Reguard flags the session, not one request: every request from a flagged session carries it.
 
-Report what blocking would do, then turn it on reason by reason:
+## Let Reguard answer for you
 
 ```go
-rg, err := reguard.New(reguard.Options{Block: &reguard.Block{
-	DryRun:   true,               // decide and report, never answer; then DryRunReasons, then nothing
+rg, err := reguard.New(reguard.Options{Key: os.Getenv("REGUARD_KEY"), Block: &reguard.Block{
 	MinStage: reguard.StageAlert, // default StageCandidate (rules still on trial count)
 	Require:  []string{"/api/*"}, // these routes answer live pages only
 	Allow:    []string{"/webhooks/*"},
-	OnBlock:  func(d *reguard.Decision, r *http.Request) { log.Printf("%s %s", d.Reason, d.Path) },
+	Respond:  func(w http.ResponseWriter, r *http.Request, d *reguard.Decision) { /* your response here */ },
 }})
-// In a handler: reguard.DecisionFromRequest(r) says what would have happened.
 ```
 
-Once enforced, flagged visitors get 429 (`Block.Status`), `Require` routes without a fresh verdict
-get 429 with `Retry-After: 5`, clients faster than a person get 429 with `Retry-After: 2`, and
-source maps answer 404: a short page for page loads, JSON with a stable `code`
-(`reguard.blocked`, `reguard.require`, `reguard.pace`) otherwise. `Block.Respond` answers in your
-own way; `reguard.DefaultBlockResponse` is the default. CORS preflights are never judged, and
-`Require` routes stay open while Reguard can't take your summaries (see `rg.Status()`).
+CORS preflights are never judged, and `Require` routes stay open while Reguard can't take your
+summaries (see `rg.Status()`).
 
 ## Visitors and webhooks
 
@@ -152,7 +153,7 @@ A delivery signed more than 5 minutes off your clock is refused as a replay
 
 | Option | Default | |
 |---|---|---|
-| `Key`, `PreviousKey` | `$REGUARD_KEY`, `$REGUARD_KEY_PREVIOUS` | the previous key verifies verdicts during a rotation |
+| `Key`, `PreviousKey` | `$REGUARD_KEY`, `$REGUARD_KEY_PREVIOUS` | the previous key isn't needed: a replaced key works for 24 hours |
 | `Collector` | `$REGUARD_COLLECTOR` or https://api.reguard.site | |
 | `NoInject` | false | add the tag yourself with `rg.ScriptTag(nonce)` |
 | `Block` | nil (off) | `Labels`, `Status`, `MinStage`, `DryRun`/`DryRunReasons`, `Allow`, `AllowIf`, `Respond`, `OnBlock`, `Require` and its `Require…` limits, `Pace`/`NoPace` |
@@ -189,7 +190,7 @@ key := reguardtest.Key("shop") // reguard.Options{Key: key}
 cookie, _ := reguardtest.Cookie(key, reguardtest.WithClaims(
 	reguardtest.Claim(reguard.LabelUnauthorizedExtraction, reguard.StageAlert)))
 req := httptest.NewRequest("GET", "/api/items", nil)
-req.Header.Set("Cookie", cookie) // flagged: 429 with Block on
+req.Header.Set("Cookie", cookie) // reguard.FromRequest(r).IsFlagged() is true
 ```
 
 `reguardtest.WithVisitor("vis_…")` names the visitor on the verdict, and

@@ -215,8 +215,13 @@ func unb64url(s string) ([]byte, error) {
 	return base64.URLEncoding.DecodeString(s)
 }
 
+// maxVerdictSignatures: the most signatures a verdict may carry; one with more is refused unread.
+const maxVerdictSignatures = 4
+
 // verifyVerdict returns the payload when the token is authentic, unexpired and for this site and
-// (when the visitor has a session cookie) this session; otherwise nil. Never panics.
+// (when the visitor has a session cookie) this session; otherwise nil. Never panics. A token carries
+// one signature per key that may verify it (during a key rotation, the old key's and the new key's):
+// any one matching secret will do.
 func verifyVerdict(secret, token, site, sid string, checkSid bool, nowMs int64) (out *Verdict) {
 	defer func() {
 		if recover() != nil {
@@ -227,11 +232,20 @@ func verifyVerdict(secret, token, site, sid string, checkSid bool, nowMs int64) 
 		return nil
 	}
 	parts := strings.Split(token, ".")
-	if len(parts) < 3 || parts[0] != "v1" || parts[1] == "" || parts[2] == "" {
+	if len(parts) < 3 || len(parts) > 2+maxVerdictSignatures || parts[0] != "v1" || parts[1] == "" {
 		return nil
 	}
-	sig, err := unb64url(parts[2])
-	if err != nil || !hmac.Equal(sig, mac(secret, "v1."+parts[1])) {
+	want := mac(secret, "v1."+parts[1])
+	signed := false
+	for _, s := range parts[2:] {
+		if s == "" {
+			return nil
+		}
+		if sig, err := unb64url(s); err == nil && hmac.Equal(sig, want) {
+			signed = true
+		}
+	}
+	if !signed {
 		return nil
 	}
 	raw, err := unb64url(parts[1])
@@ -268,7 +282,7 @@ func verifyVerdict(secret, token, site, sid string, checkSid bool, nowMs int64) 
 func looksCurrent(site, cookies string, nowMs int64) bool {
 	token, _ := cookieValue(cookies, verdictCookie)
 	parts := strings.Split(token, ".")
-	if len(parts) != 3 || parts[0] != "v1" {
+	if len(parts) < 3 || len(parts) > 2+maxVerdictSignatures || parts[0] != "v1" {
 		return false
 	}
 	body := strings.NewReplacer("-", "+", "_", "/").Replace(parts[1])

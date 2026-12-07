@@ -138,7 +138,7 @@ func (h *health) rejected(status int) {
 	h.move(HealthRejected, fmt.Sprintf("HTTP %d", status))
 	h.mu.Unlock()
 	if was != HealthRejected {
-		h.log.error(fmt.Sprintf("Reguard rejected REGUARD_KEY (HTTP %d): it is wrong or was rotated. Copy the current key from the dashboard (Settings, Site key). Verdicts won't verify and require routes stay open until it is fixed.", status))
+		h.log.error(fmt.Sprintf("Reguard rejected REGUARD_KEY (HTTP %d): it is wrong, or was replaced more than 24 hours ago. Copy the current key from the dashboard (API keys). Verdicts won't verify and require routes stay open until it is fixed.", status))
 	}
 }
 

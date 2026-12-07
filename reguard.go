@@ -20,7 +20,7 @@ import (
 )
 
 // Version of this SDK.
-const Version = "0.11.0"
+const Version = "0.11.1"
 
 // DefaultCollector is where Reguard answers.
 const DefaultCollector = "https://api.reguard.site"
@@ -992,7 +992,7 @@ func (rg *Reguard) watchSignatures(cookies string) {
 	}
 	rg.mu.Unlock()
 	if warn {
-		rg.log.once("bad-signatures", slog.LevelError, "most visitors' verdicts carry a signature this key doesn't match: REGUARD_KEY is wrong for this site or was rotated. Set the current key; during a rotation, set the old one as PreviousKey (REGUARD_KEY_PREVIOUS).")
+		rg.log.once("bad-signatures", slog.LevelError, "most visitors' verdicts carry a signature this key doesn't match: REGUARD_KEY is wrong for this site, or was replaced more than 24 hours ago. Copy the current key from the dashboard (API keys).")
 	}
 }
 
