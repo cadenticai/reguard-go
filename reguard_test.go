@@ -506,12 +506,14 @@ func TestBlocking(t *testing.T) {
 	base, _ := app(t, col, Options{Block: &Block{}}, pageOrAPI)
 	cookie := flaggedCookie(t)
 	r := get(t, base+"/api/answers", map[string]string{"cookie": cookie, "accept": "application/json"})
-	if r.status != 429 || r.header.Get("Retry-After") != "120" || !strings.Contains(r.body, `"error"`) {
+	if r.status != 403 || r.header.Get("Retry-After") != "" || !strings.Contains(r.body, `"error"`) {
 		t.Fatalf("api: %d %v %q", r.status, r.header, r.body)
 	}
 	r = get(t, base, map[string]string{"cookie": cookie, "accept": "text/html,application/xhtml+xml", "sec-fetch-dest": "document"})
-	if r.status != 429 || !strings.Contains(r.header.Get("Content-Type"), "text/html") || !strings.Contains(r.body, "Please slow down") || strings.Contains(r.body, "the real page") || strings.Contains(r.body, "/_s/sdk.js") {
-		t.Fatalf("document: %d %q", r.status, r.body)
+	if r.status != 403 || !strings.Contains(r.header.Get("Content-Type"), "text/html") || !strings.Contains(r.header.Get("Content-Security-Policy"), "style-src 'sha256-") ||
+		!strings.Contains(r.body, "This visit was blocked") || strings.Contains(r.body, "Reguard") || // it speaks for the site, never for us
+		strings.Contains(r.body, "the real page") || strings.Contains(r.body, "/_s/sdk.js") { // the block page doesn't restart the script
+		t.Fatalf("document: %d %v %q", r.status, r.header, r.body)
 	}
 	if r := get(t, base, nil); r.status != 200 {
 		t.Errorf("unflagged visitor: %d", r.status)
@@ -523,9 +525,9 @@ func TestBlocking(t *testing.T) {
 	if r := get(t, base, map[string]string{"cookie": cookie}); r.status != 200 {
 		t.Errorf("labels: %d", r.status)
 	}
-	base, _ = app(t, col, Options{Block: &Block{Labels: []Label{LabelUnauthorizedExtraction}, Status: 403}}, pageOrAPI)
-	if r := get(t, base, map[string]string{"cookie": cookie}); r.status != 403 {
-		t.Errorf("status: %d", r.status)
+	base, _ = app(t, col, Options{Block: &Block{Labels: []Label{LabelUnauthorizedExtraction}, Status: 429}}, pageOrAPI)
+	if r := get(t, base, map[string]string{"cookie": cookie}); r.status != 429 || r.header.Get("Retry-After") != "120" {
+		t.Errorf("status: %d %v", r.status, r.header)
 	}
 	base, _ = app(t, col, Options{Block: &Block{MinStage: "alert"}}, pageOrAPI)
 	if r := get(t, base, map[string]string{"cookie": cookie}); r.status != 200 {
@@ -549,10 +551,10 @@ func TestBlockingWithoutTheBrowser(t *testing.T) {
 	}
 	until(func() bool { return len(col.find("/_s/v1/server")) > 0 })
 	time.Sleep(50 * time.Millisecond)
-	if r := get(t, base+"/api/items", map[string]string{"cookie": "_s=" + sid}); r.status != 429 {
+	if r := get(t, base+"/api/items", map[string]string{"cookie": "_s=" + sid}); r.status != 403 {
 		t.Errorf("flagged session: %d", r.status)
 	}
-	if r := get(t, base+"/api/items", public); r.status != 429 {
+	if r := get(t, base+"/api/items", public); r.status != 403 {
 		t.Errorf("same visitor without a cookie: %d", r.status)
 	}
 	if r := get(t, base+"/api/items", nil); r.status != 200 {
@@ -851,7 +853,7 @@ func TestCollect(t *testing.T) {
 		if r := get(t, base+"/billing/history", nil); !strings.Contains(r.body, "/_s/sdk.js") {
 			t.Error(`"/billing" is exact`)
 		}
-		if r := get(t, base+"/account/settings", map[string]string{"cookie": flaggedCookie(t)}); r.status != 429 {
+		if r := get(t, base+"/account/settings", map[string]string{"cookie": flaggedCookie(t)}); r.status != 403 {
 			t.Errorf("blocking on a skipped page: %d", r.status)
 		}
 		_ = rg.Flush(context.Background())
@@ -917,7 +919,7 @@ func TestPace(t *testing.T) {
 			t.Fatalf("statuses: %v", statuses)
 		}
 		r := get(t, base+"/docs/page-9", public)
-		if r.header.Get("Retry-After") != "2" || !strings.Contains(r.body, "Slow down") || r.header.Get("Content-Type") != "application/json" || !strings.Contains(r.body, `"code":"reguard.pace"`) {
+		if r.header.Get("Retry-After") != "2" || !strings.Contains(r.body, "Too many requests") || r.header.Get("Content-Type") != "application/json" || !strings.Contains(r.body, `"code":"reguard.pace"`) {
 			t.Errorf("paced answer: %v %q", r.header, r.body)
 		}
 		for i := 0; i < 6; i++ {

@@ -301,11 +301,11 @@ func TestDecisions(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]any{"decision": DecisionFromRequest(r), "source": source})
 			})
 		r := get(t, base+"/api/items", map[string]string{"cookie": flaggedCookie(t)})
-		if r.status != 200 || !strings.Contains(r.body, `"reason":"flagged","dryRun":true,"status":429,"retryAfter":120`) || !strings.Contains(r.body, `"source":"browser"`) {
+		if r.status != 200 || !strings.Contains(r.body, `"reason":"flagged","dryRun":true,"status":403,"retryAfter":120`) || !strings.Contains(r.body, `"source":"browser"`) {
 			t.Errorf("app: %d %s", r.status, r.body)
 		}
 		mu.Lock()
-		if len(got) != 1 || got[0].Reason != ReasonFlagged || !got[0].DryRun || got[0].Status != 429 || got[0].RetryAfter != 120 || got[0].Path != "/api/items" || len(got[0].Claims) != 1 {
+		if len(got) != 1 || got[0].Reason != ReasonFlagged || !got[0].DryRun || got[0].Status != 403 || got[0].RetryAfter != 120 || got[0].Path != "/api/items" || len(got[0].Claims) != 1 {
 			t.Errorf("OnBlock: %+v", got)
 		}
 		mu.Unlock()
@@ -331,7 +331,7 @@ func TestDecisions(t *testing.T) {
 		if r := get(t, base+"/api/items", nil); r.status != 200 || r.header.Get("X-Decision") != "require" {
 			t.Errorf("require in a dry run: %d %v", r.status, r.header)
 		}
-		if r := get(t, base+"/api/items", map[string]string{"cookie": flaggedCookie(t)}); r.status != 429 {
+		if r := get(t, base+"/api/items", map[string]string{"cookie": flaggedCookie(t)}); r.status != 403 {
 			t.Errorf("flagged, enforced: %d", r.status)
 		}
 		if rg.Status().Blocking != "partial dry run" {
@@ -364,7 +364,7 @@ func TestDecisions(t *testing.T) {
 		if r := get(t, base+"/docs/a", public); r.status != 200 {
 			t.Fatalf("first page: %d", r.status)
 		}
-		if r := get(t, base+"/docs/b", with(public, "cookie", flaggedCookie(t))); r.status != 429 || r.header.Get("Retry-After") != "120" || !strings.Contains(r.body, `"code":"reguard.blocked"`) {
+		if r := get(t, base+"/docs/b", with(public, "cookie", flaggedCookie(t))); r.status != 403 || r.header.Get("Retry-After") != "" || !strings.Contains(r.body, `"code":"reguard.blocked"`) {
 			t.Errorf("over pace (reported) and flagged (enforced): %d %v %s", r.status, r.header, r.body)
 		}
 		if r := get(t, base+"/docs/c", public); r.status != 200 || r.header.Get("X-Decision") != "pace:true" {
@@ -412,7 +412,7 @@ func TestDecisions(t *testing.T) {
 		for _, c := range []struct {
 			path, internal string
 			want           int
-		}{{"/webhooks/stripe", "", 200}, {"/webhooks/..%2Fapi/x", "", 429}, {"/api/x", "yes", 200}, {"/api/x", "", 429}, {"/api/x", "panic", 429}} {
+		}{{"/webhooks/stripe", "", 200}, {"/webhooks/..%2Fapi/x", "", 403}, {"/api/x", "yes", 200}, {"/api/x", "", 403}, {"/api/x", "panic", 403}} {
 			if r := get(t, base+c.path, map[string]string{"cookie": cookie, "x-internal": c.internal}); r.status != c.want {
 				t.Errorf("%s %q: %d, want %d", c.path, c.internal, r.status, c.want)
 			}
@@ -443,7 +443,7 @@ func TestDecisions(t *testing.T) {
 			t.Errorf("mine: %d %s", r.status, r.body)
 		}
 		for _, p := range []string{"/api/panic", "/api/silent"} {
-			if r := get(t, base+p, map[string]string{"cookie": cookie}); r.status != 429 || !strings.Contains(r.body, `"code":"reguard.blocked"`) {
+			if r := get(t, base+p, map[string]string{"cookie": cookie}); r.status != 403 || !strings.Contains(r.body, `"code":"reguard.blocked"`) {
 				t.Errorf("%s: %d %s", p, r.status, r.body)
 			}
 		}
@@ -465,7 +465,7 @@ func TestDecisions(t *testing.T) {
 		}
 		rec := httptest.NewRecorder()
 		DefaultBlockResponse(rec, httptest.NewRequest("GET", "/", nil), &Decision{Reason: ReasonPace, Status: 429, RetryAfter: 2})
-		if rec.Code != 429 || rec.Header().Get("Retry-After") != "2" || rec.Body.String() != `{"error":"Too many requests. Slow down and try again in a moment.","code":"reguard.pace"}` {
+		if rec.Code != 429 || rec.Header().Get("Retry-After") != "2" || rec.Body.String() != `{"error":"Too many requests. Try again in a moment.","code":"reguard.pace"}` {
 			t.Errorf("DefaultBlockResponse: %d %v %s", rec.Code, rec.Header(), rec.Body)
 		}
 	})

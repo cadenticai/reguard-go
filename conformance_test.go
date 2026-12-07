@@ -202,11 +202,21 @@ type vectorFile struct {
 	Answers []struct {
 		Reason string `json:"reason"`
 		HTML   bool   `json:"html"`
-		Out    struct {
-			ContentType string `json:"contentType"`
-			Body        string `json:"body"`
+		Ctx    struct {
+			Host    string `json:"host"`
+			Visitor string `json:"visitor"`
+			Contact string `json:"contact"`
+		} `json:"ctx"`
+		Out struct {
+			ContentType string  `json:"contentType"`
+			Body        string  `json:"body"`
+			CSP         *string `json:"csp"`
 		} `json:"out"`
 	} `json:"answers"`
+	AnswerHost []struct {
+		Headers map[string]string `json:"headers"`
+		Out     *string           `json:"out"`
+	} `json:"answerHost"`
 	CSPNonce []struct {
 		CSP string  `json:"csp"`
 		Out *string `json:"out"`
@@ -682,7 +692,7 @@ func TestConformanceCoversEverySection(t *testing.T) {
 		"collectAttributes": true, "normalizeEndpoint": true, "privateUrl": true, "values": true, "describeExchange": true,
 		"isApiLike": true, "isSpeculative": true, "toolOf": true, "browserIncoherence": true, "watchworthy": true,
 		"paths": true, "allowance": true, "hmac": true, "normalizeIp": true, "clientAddress": true, "addressRanges": true, "canonicalPath": true,
-		"addressKey": true, "presentsAsBrowser": true, "pathRules": true, "configErrors": true, "configValid": true, "flagged": true, "answers": true, "cspNonce": true,
+		"addressKey": true, "presentsAsBrowser": true, "pathRules": true, "configErrors": true, "configValid": true, "flagged": true, "answers": true, "answerHost": true, "cspNonce": true,
 		"renderScriptTag": true, "testCookie": true, "verdictVisitor": true, "pushedVisitor": true,
 		"webhookSignature": true, "apiRequests": true, "middleware": true,
 	}
@@ -825,9 +835,42 @@ func TestConformanceVerdictsAndAnswers(t *testing.T) {
 		}
 	})
 	t.Run("answers", func(t *testing.T) {
+		if len(v.Answers) == 0 {
+			t.Fatal("no answers vectors")
+		}
 		for _, c := range v.Answers {
-			if ct, body := defaultAnswer(Reason(c.Reason), c.HTML); ct != c.Out.ContentType || body != c.Out.Body {
-				t.Errorf("%s html=%v: got %s %s", c.Reason, c.HTML, ct, body)
+			// csp goes with the HTML answers only: absent in the vector is "" here.
+			wantCSP := ""
+			if c.Out.CSP != nil {
+				if wantCSP = *c.Out.CSP; wantCSP == "" {
+					t.Fatalf("%s html=%v %+v: an empty csp in the vector", c.Reason, c.HTML, c.Ctx)
+				}
+			}
+			ctx := answerContext{host: c.Ctx.Host, visitor: c.Ctx.Visitor, contact: c.Ctx.Contact}
+			ct, body, csp := defaultAnswer(Reason(c.Reason), c.HTML, ctx)
+			if ct != c.Out.ContentType || body != c.Out.Body || csp != wantCSP {
+				t.Errorf("%s html=%v %+v:\n got %s %q %s\nwant %s %q %s", c.Reason, c.HTML, c.Ctx, ct, csp, body, c.Out.ContentType, wantCSP, c.Out.Body)
+			}
+		}
+	})
+	t.Run("answerHost", func(t *testing.T) {
+		if len(v.AnswerHost) == 0 {
+			t.Fatal("no answerHost vectors")
+		}
+		for _, c := range v.AnswerHost {
+			want := ""
+			if c.Out != nil {
+				want = *c.Out
+			}
+			// Go keeps the Host header in r.Host, never in r.Header.
+			r := &http.Request{Method: "GET", Header: http.Header{}, Host: c.Headers["host"]}
+			for k, val := range c.Headers {
+				if k != "host" {
+					r.Header.Set(k, val)
+				}
+			}
+			if got := answerHost(r); got != want {
+				t.Errorf("%v: got %q, want %q", c.Headers, got, want)
 			}
 		}
 	})
@@ -1182,6 +1225,12 @@ func blockFromNode(table *optionTable, in map[string]any) (*Block, string) {
 				return nil, skip
 			}
 			b.Status = n
+		case "contact":
+			s, ok := v.(string)
+			if !ok {
+				return nil, wrong("string")
+			}
+			b.Contact = s
 		case "minStage":
 			s, ok := v.(string)
 			if !ok {
@@ -1460,7 +1509,7 @@ func TestConformanceOptions(t *testing.T) {
 				t.Errorf("%s: %v", jsonOf(c.Options), err)
 				continue
 			}
-			got := map[string]any{"blocking": cfg.block != nil, "dryRun": []string{}, "minStage": nil, "pace": nil, "cookieDomain": nil}
+			got := map[string]any{"blocking": cfg.block != nil, "dryRun": []string{}, "minStage": nil, "status": nil, "contact": nil, "pace": nil, "cookieDomain": nil}
 			if b := cfg.block; b != nil {
 				dry := []string{}
 				for r, on := range b.dryRun {
@@ -1469,7 +1518,10 @@ func TestConformanceOptions(t *testing.T) {
 					}
 				}
 				sort.Strings(dry)
-				got["dryRun"], got["minStage"] = dry, b.minStage
+				got["dryRun"], got["minStage"], got["status"] = dry, b.minStage, b.status
+				if b.contact != "" {
+					got["contact"] = b.contact
+				}
 				if p := b.pace; p != nil {
 					rate := func(r PaceRate) map[string]any { return map[string]any{"burst": r.Burst, "perSecond": r.PerSecond} }
 					got["pace"] = map[string]any{"documents": rate(p.Documents), "api": rate(p.API), "notFound": rate(p.NotFound)}

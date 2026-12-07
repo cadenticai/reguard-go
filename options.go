@@ -70,15 +70,19 @@ const (
 	SourceMapsAllow SourceMapPolicy = "allow"
 )
 
-// Block decides who gets answered for you. The zero value blocks a visitor with any claim with 429
-// and slows down clients that go faster than a person.
+// Block decides who gets answered for you. The zero value blocks a visitor with any claim with 403
+// and slows down clients that go faster than a person (429).
 type Block struct {
 	// Labels narrows blocking to claims with these labels (nil: any label; an empty list is an
 	// error).
 	Labels []Label
-	// Status answers flagged visitors, 400 to 599 (default 429). Pace and Require answers are
+	// Status answers flagged visitors, 400 to 599 (default 403). Pace and Require answers are
 	// always 429.
 	Status int
+	// Contact is where a person blocked by mistake can reach your team: an email address or an
+	// http(s) link, at most 300 characters ("": none). The default block page (DefaultBlockResponse)
+	// offers it next to the visitor's reference.
+	Contact string
 	// MinStage is the least stage that blocks (default StageCandidate: rules still on trial count
 	// too).
 	MinStage Stage

@@ -156,7 +156,7 @@ A delivery signed more than 5 minutes off your clock is refused as a replay
 | `Key`, `PreviousKey` | `$REGUARD_KEY`, `$REGUARD_KEY_PREVIOUS` | the previous key isn't needed: a replaced key works for 24 hours |
 | `Collector` | `$REGUARD_COLLECTOR` or https://api.reguard.site | |
 | `NoInject` | false | add the tag yourself with `rg.ScriptTag(nonce)` |
-| `Block` | nil (off) | `Labels`, `Status`, `MinStage`, `DryRun`/`DryRunReasons`, `Allow`, `AllowIf`, `Respond`, `OnBlock`, `Require` and its `Require…` limits, `Pace`/`NoPace` |
+| `Block` | nil (off) | `Labels`, `Status` (403), `Contact`, `MinStage`, `DryRun`/`DryRunReasons`, `Allow`, `AllowIf`, `Respond`, `OnBlock`, `Require` and its `Require…` limits, `Pace`/`NoPace` |
 | `SourceMaps` | deny while blocking enforces anything | `SourceMapsDeny`, `SourceMapsAllow` |
 | `Ignore`, `IgnoreIf` | | paths and requests never summarized |
 | `Collect` | masked pages, hashed addresses | `Pages`, `Addresses`, `NoBehavior`, `NoRequests`, `Skip`: https://reguard.site/docs/data-controls/ |

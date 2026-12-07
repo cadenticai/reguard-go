@@ -20,7 +20,7 @@ import (
 )
 
 // Version of this SDK.
-const Version = "0.11.1"
+const Version = "0.12.0"
 
 // DefaultCollector is where Reguard answers.
 const DefaultCollector = "https://api.reguard.site"
@@ -412,7 +412,7 @@ func (rg *Reguard) Handler(next http.Handler) http.Handler {
 	if rg == nil || !rg.enabled {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if stateOf(r.Context()) == nil {
-				r = withState(r, nil, nil)
+				r = withState(r, nil, nil, "")
 			}
 			next.ServeHTTP(w, r)
 		})
@@ -553,7 +553,7 @@ func (rg *Reguard) serve(w http.ResponseWriter, r *http.Request, next http.Handl
 	}
 	rw, r2, handled := rg.before(w, r, target, p, addr)
 	if rw == nil {
-		next.ServeHTTP(w, withState(r, nil, nil)) // our own code failed: serve the request untouched
+		next.ServeHTTP(w, withState(r, nil, nil, "")) // our own code failed: serve the request untouched
 		return
 	}
 	if !handled {
@@ -655,7 +655,7 @@ func (rg *Reguard) before(w http.ResponseWriter, r *http.Request, target string,
 				if !d.DryRun {
 					rw.injectWanted = false
 				}
-				r2 := withState(r, v, decision)
+				r2 := withState(r, v, decision, b.contact)
 				rw.req = r2
 				if rg.act(rw, r2, d) {
 					return rw, r2, true
@@ -667,7 +667,11 @@ func (rg *Reguard) before(w http.ResponseWriter, r *http.Request, target string,
 			rw.onHeaders = append(rw.onHeaders, rg.openGrace(visitor, fresh))
 		}
 	}
-	out = withState(r, v, decision)
+	contact := ""
+	if b != nil {
+		contact = b.contact
+	}
+	out = withState(r, v, decision, contact)
 	rw.req = out
 	return rw, out, false
 }

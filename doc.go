@@ -1,6 +1,6 @@
 // Package reguard is Reguard for Go servers. Reguard spots tools that take your web app apart or
 // copy it (REA, AI browser agents, crawlers, scanners, site copiers, source-map downloaders) and
-// tells your server, so you can slow them down. Normal visitors see nothing.
+// tells your server, so you can block them. Normal visitors see nothing.
 //
 // Put your site key in the environment as REGUARD_KEY (copy it from https://reguard.site/app/),
 // then wrap your handler, and close Reguard after the server on shutdown:

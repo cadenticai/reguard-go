@@ -49,17 +49,17 @@ func TestClaimsAboutAnAddress(t *testing.T) {
 			t.Fatal("the scanner's request wasn't reported at once")
 		}
 		_ = rg.Flush(context.Background()) // waits for the send under way, its reply included
-		if s := from("203.0.113.9", curl); s != 429 {
+		if s := from("203.0.113.9", curl); s != 403 {
 			t.Errorf("a tool on the flagged address: %d", s)
 		}
 		if s := from("203.0.113.9", browser); s != 200 {
 			t.Errorf("a person behind the same office address: %d", s)
 		}
-		if s := from("203.0.113.9", map[string]string{"sec-fetch-dest": "document"}); s != 429 {
+		if s := from("203.0.113.9", map[string]string{"sec-fetch-dest": "document"}); s != 403 {
 			t.Errorf("one added header isn't a browser: %d", s)
 		}
 		// A claim about an IPv6 address covers its /64, and nothing past it.
-		if s := from("2001:db8:1:2:aaaa::99", curl); s != 429 {
+		if s := from("2001:db8:1:2:aaaa::99", curl); s != 403 {
 			t.Errorf("a tool elsewhere in the flagged /64: %d", s)
 		}
 		if s := from("2001:db8:1:2::1", browser); s != 200 {
@@ -106,7 +106,7 @@ func TestProtections(t *testing.T) {
 			{"both at once", "/Api%5CItems", nil, 429},
 			{"an exemption needs an exact match of both forms", "/WEBHOOKS/../api/items", nil, 429},
 			{"exempt", "/webhooks/stripe", map[string]string{"cookie": flaggedCookie(t)}, 200},
-			{"an exemption in another case isn't one", "/WEBHOOKS/stripe", map[string]string{"cookie": flaggedCookie(t)}, 429},
+			{"an exemption in another case isn't one", "/WEBHOOKS/stripe", map[string]string{"cookie": flaggedCookie(t)}, 403},
 		} {
 			if r := get(t, base+c.path, c.headers); r.status != c.want {
 				t.Errorf("%s: %s answered %d, want %d", c.why, c.path, r.status, c.want)

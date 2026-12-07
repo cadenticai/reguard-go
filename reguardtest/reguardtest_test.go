@@ -192,7 +192,7 @@ func TestWithTheMiddleware(t *testing.T) {
 		t.Errorf("with a visitor: %d %q", status, body)
 	}
 	flagged, _ := reguardtest.Cookie(key, reguardtest.WithClaims(reguardtest.Claim(reguard.LabelUnauthorizedExtraction, reguard.StageAlert)))
-	if status, body := get(flagged); status != 429 || !strings.Contains(body, `"code":"reguard.blocked"`) {
+	if status, body := get(flagged); status != 403 || !strings.Contains(body, `"code":"reguard.blocked"`) {
 		t.Errorf("flagged: %d %q", status, body)
 	}
 	expired, _ := reguardtest.Cookie(key, reguardtest.WithSID("old_session_1"), reguardtest.IssuedAt(time.Now().Add(-11*time.Minute)))

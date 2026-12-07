@@ -122,12 +122,15 @@ func (v *Verdict) IsFlagged() bool { return v.Flagged(nil, "") }
 type requestState struct {
 	verdict  *Verdict
 	decision *Decision
+	// contact is Block.Contact ("" for none), for DefaultBlockResponse: so a Block.Respond that
+	// falls back to it with the request it was given offers the contact too.
+	contact string
 }
 
 type contextKey struct{}
 
-func withState(r *http.Request, v *Verdict, d *Decision) *http.Request {
-	return r.WithContext(context.WithValue(r.Context(), contextKey{}, &requestState{verdict: v, decision: d}))
+func withState(r *http.Request, v *Verdict, d *Decision, contact string) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), contextKey{}, &requestState{verdict: v, decision: d, contact: contact}))
 }
 
 func stateOf(ctx context.Context) *requestState {

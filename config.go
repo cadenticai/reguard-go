@@ -64,6 +64,7 @@ type config struct {
 type blockConfig struct {
 	labels          []Label // nil: any label
 	status          int
+	contact         string // "": none
 	minStage        Stage
 	dryRun          map[Reason]bool
 	allow           []string
@@ -173,6 +174,46 @@ func oneOf[T ~string](v T, option string, allowed ...T) error {
 	return configErr(option, CodeInvalidValue, fmt.Sprintf("must be one of %s (got %q)", strings.Join(q, ", "), string(v)))
 }
 
+// Block.Contact's two shapes, as the Node SDK has them: JavaScript's \s, and the scheme spelled out
+// because Go's (?i) would also take "ſ" for "s", which JavaScript's /i doesn't.
+var (
+	contactEmailRe = regexp.MustCompile(`^[^@<>"'()` + jsSpaceChars + `]+@[^@<>"'()` + jsSpaceChars + `]+\.[^@<>"'()` + jsSpaceChars + `]+$`)
+	contactLinkRe  = regexp.MustCompile(`^[Hh][Tt][Tt][Pp][Ss]?://[^<>"'` + jsSpaceChars + `]+$`)
+)
+
+var mailtoRe = regexp.MustCompile(`^[Mm][Aa][Ii][Ll][Tt][Oo]:`)
+
+const maxContact = 300
+
+// checkContact checks Block.Contact ("" for none): trimmed, it must be an email address or an
+// http(s) link of at most 300 characters (UTF-16 code units, as JavaScript counts them).
+func checkContact(v string) (string, error) {
+	if v == "" {
+		return "", nil
+	}
+	s := sign.TrimJS(v)
+	// A leading "mailto:" (ASCII, any case, as JavaScript's /i folds it) is dropped, never doubled.
+	if mailtoRe.MatchString(s) {
+		s = s[len("mailto:"):]
+	}
+	if utf16Len(s) > maxContact || !(contactEmailRe.MatchString(s) || contactLinkRe.MatchString(s)) {
+		return "", configErr("Block.Contact", CodeInvalidValue, fmt.Sprintf("must be an email address or an http(s) link of at most %d characters (got %q)", maxContact, v))
+	}
+	return s, nil
+}
+
+// utf16Len is the length of s as JavaScript counts it.
+func utf16Len(s string) int {
+	n := 0
+	for _, r := range s {
+		n++
+		if r > 0xffff {
+			n++ // a surrogate pair
+		}
+	}
+	return n
+}
+
 func checkBlock(b *Block) (*blockConfig, error) {
 	if b == nil {
 		return nil, nil
@@ -233,7 +274,10 @@ func checkBlock(b *Block) (*blockConfig, error) {
 		}
 		c.pace = &p
 	}
-	if c.status, err = checkInt(b.Status, 429, 400, 599, "Block.Status", false); err != nil {
+	if c.status, err = checkInt(b.Status, 403, 400, 599, "Block.Status", false); err != nil {
+		return nil, err
+	}
+	if c.contact, err = checkContact(b.Contact); err != nil {
 		return nil, err
 	}
 	c.minStage = StageCandidate
