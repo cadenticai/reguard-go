@@ -29,4 +29,7 @@
 // up, Reguard.Events reads the event feed, and VerifyWebhook checks a webhook delivery.
 //
 // Full guide, verdicts, blocking and privacy: https://reguard.site/docs/
+//
+// Deprecated: Reguard is now Invarity. Use invarity.io/invarity (go get invarity.io/invarity), the same
+// middleware under its new name; this module keeps working but gets no new releases.
 package reguard

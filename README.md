@@ -1,5 +1,7 @@
 # reguard (Go)
 
+> **Reguard is now Invarity.** Use [`invarity.io/invarity`](https://github.com/cadenticai/invarity-go) (`go get invarity.io/invarity`): the same middleware under its new name. This module keeps working but gets no new releases.
+
 Reguard for your Go server. Reguard spots tools that take your web app apart or copy it (REA, AI
 browser agents, crawlers, scanners, site copiers, source-map downloaders) and tells your server,
 so you can respond your way. Normal visitors see nothing.

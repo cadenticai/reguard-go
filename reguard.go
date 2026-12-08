@@ -20,7 +20,7 @@ import (
 )
 
 // Version of this SDK.
-const Version = "0.12.0"
+const Version = "0.12.1"
 
 // DefaultCollector is where Reguard answers.
 const DefaultCollector = "https://api.reguard.site"
